@@ -1015,7 +1015,7 @@ function App() {
     }
   }
   function createProjectConversation(project: Project) {
-    if (busy) return;
+    if (!confirmDiscardWorkspaceFiles()) return;
     setExpandedProjectIds((current) => new Set(current).add(project.id));
     activeProjectIdForRequests = project.id;
     setActiveProjectId(project.id);
@@ -1617,7 +1617,7 @@ function App() {
     }
   }, [input]);
   function create() {
-    if (busy) return;
+    if (!active) prepareForSessionSwitch();
     autoScrollRef.current = true;
     setShowScrollToBottom(false);
     navigateToSession("");
@@ -1636,7 +1636,7 @@ function App() {
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
   function createOrdinaryConversation() {
-    if (busy) return;
+    if (!confirmDiscardWorkspaceFiles()) return;
     activeProjectIdForRequests = "";
     setActiveProjectId("");
     localStorage.removeItem("cloudink-project");
@@ -2436,6 +2436,8 @@ function App() {
     const assistantMessageId = localId("assistant");
     const requestController = new AbortController();
     responseAbortRef.current = requestController;
+    const ownsResponse = () =>
+      responseAbortRef.current === requestController;
     autoScrollRef.current = true;
     setInput("");
     setBusy(true);
@@ -2466,6 +2468,7 @@ function App() {
             project_id: activeProjectIdForRequests,
           }),
         });
+        if (!ownsResponse()) return;
         id = s.id;
         skipMessageLoadForRef.current = id;
         navigateToSession(id, false, true);
@@ -2483,6 +2486,7 @@ function App() {
           questionId: answeredQuestionId,
         }),
       });
+      if (!ownsResponse()) return;
       if (!r.ok) throw new Error((await r.json()).error);
       if (answeredQuestionId) {
         setPendingQuestion((current) =>
@@ -2591,6 +2595,7 @@ function App() {
       };
       while (true) {
         const { done, value } = await reader.read();
+        if (!ownsResponse()) return;
         if (done) break;
         buf += decoder.decode(value, { stream: true });
         const lines = buf.split("\n");
@@ -2607,6 +2612,7 @@ function App() {
         ),
       );
     } catch (e) {
+      if (!ownsResponse()) return;
       if (!id) {
         setMessages((items) =>
           items.filter(
@@ -2630,15 +2636,14 @@ function App() {
         setError((e as Error).message);
       }
     } finally {
-      const ownsResponse = () =>
-        responseAbortRef.current === requestController &&
-        sessionIdFromLocation() === id;
-      if (id && ownsResponse()) await markSessionRead(id);
-      if (ownsResponse()) await load().catch(() => undefined);
-      if (id && ownsResponse()) {
+      const isCurrentResponse = () =>
+        ownsResponse() && sessionIdFromLocation() === id;
+      if (id && isCurrentResponse()) await markSessionRead(id);
+      if (isCurrentResponse()) await load().catch(() => undefined);
+      if (id && isCurrentResponse()) {
         await api(`/sessions/${id}/messages`)
           .then((items: Message[]) => {
-            if (!ownsResponse()) return;
+            if (!isCurrentResponse()) return;
             messageCursorRef.current = Math.max(
               0,
               ...items.map((message) => message.cursor || 0),
