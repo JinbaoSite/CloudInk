@@ -1101,13 +1101,13 @@ app.get("/api/slash-items", requireAuth, async (req, res) => {
     skills: capabilities.skills.map((name) => item(name, "skill")),
   });
 });
-app.get("/api/workspace/files", requireAuth, (req, res) => {
+app.get("/api/workspace/files", requireAuth, async (req, res) => {
   const uid = (req as AuthedRequest).userId;
   // The Files tab is a user-level browser. Project scoping applies to agent
   // execution, attachments, and slash discovery, never to this file tree.
   const workspace = projectWorkspaceFor(uid);
   if (!workspace) return res.status(404).json({ error: "用户不存在" });
-  const listing = listWorkspaceEntries(workspace);
+  const listing = await listWorkspaceEntries(workspace);
   const knownVersion =
     typeof req.query.version === "string" ? req.query.version : "";
   if (knownVersion && knownVersion === listing.version)

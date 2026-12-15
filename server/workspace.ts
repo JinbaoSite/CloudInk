@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 export const MAX_EDITABLE_FILE_SIZE = 5 * 1024 * 1024;
-export const MAX_WORKSPACE_FILES = 2000;
+const FILE_STAT_BATCH_SIZE = 64;
 
 const IGNORED_WORKSPACE_DIRECTORIES = new Set([
   ".git",
@@ -26,9 +26,9 @@ function shouldIgnoreWorkspaceDirectory(name: string) {
   return name.startsWith(".") || IGNORED_WORKSPACE_DIRECTORIES.has(name);
 }
 
-export function listWorkspaceEntries(
+export async function listWorkspaceEntries(
   workspace: string,
-  maxFiles = MAX_WORKSPACE_FILES,
+  maxFiles = Infinity,
 ) {
   const files: Array<{
     name: string;
@@ -39,13 +39,24 @@ export function listWorkspaceEntries(
   const directories: string[] = [];
   const pending = [workspace];
   let pendingIndex = 0;
-  // Breadth-first traversal prevents one large project from consuming the
-  // whole response before sibling project directories have been discovered.
+  // Bound outstanding stat requests while keeping the server responsive
+  // during large scans. Ignore files removed or replaced during traversal.
+  const batch: Promise<void>[] = [];
+  async function addFile(absolutePath: string, name: string) {
+    const stat = await fs.promises.lstat(absolutePath).catch(() => null);
+    if (!stat?.isFile()) return;
+    files.push({
+      name,
+      path: path.relative(workspace, absolutePath).split(path.sep).join("/"),
+      size: stat.size,
+      modifiedAt: Math.trunc(stat.mtimeMs),
+    });
+  }
   while (pendingIndex < pending.length && files.length <= maxFiles) {
     const directory = pending[pendingIndex++];
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(directory, { withFileTypes: true });
+      entries = await fs.promises.readdir(directory, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -63,23 +74,20 @@ export function listWorkspaceEntries(
         continue;
       }
       if (!entry.isFile()) continue;
-      try {
-        const stat = fs.statSync(absolutePath);
-        files.push({
-          name: entry.name,
-          path: path
-            .relative(workspace, absolutePath)
-            .split(path.sep)
-            .join("/"),
-          size: stat.size,
-          modifiedAt: Math.trunc(stat.mtimeMs),
-        });
-      } catch {}
+      batch.push(addFile(absolutePath, entry.name));
+      if (
+        batch.length >= FILE_STAT_BATCH_SIZE ||
+        files.length + batch.length > maxFiles
+      ) {
+        await Promise.all(batch);
+        batch.length = 0;
+      }
     }
   }
+  await Promise.all(batch);
   const truncated = files.length > maxFiles;
-  files.splice(maxFiles);
   files.sort((a, b) => a.path.localeCompare(b.path));
+  if (truncated) files.splice(maxFiles);
   directories.sort((a, b) => a.localeCompare(b));
   const version = crypto
     .createHash("sha1")

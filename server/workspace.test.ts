@@ -13,7 +13,7 @@ import {
   editableFileVersion,
 } from "./workspace.js";
 
-test("workspace listing includes sibling projects and ignores dependency caches", () => {
+test("workspace listing includes sibling projects and ignores dependency caches", async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cloudink-list-"));
   try {
     fs.mkdirSync(path.join(workspace, "project-a", ".venv"), {
@@ -35,7 +35,7 @@ test("workspace listing includes sibling projects and ignores dependency caches"
       "hidden",
     );
 
-    const result = listWorkspaceEntries(workspace, 10);
+    const result = await listWorkspaceEntries(workspace, 10);
     assert.deepEqual(
       result.files.map((file) => file.path),
       ["project-a/a.ts", "project-b/b.ts"],
@@ -55,7 +55,7 @@ test("workspace listing includes sibling projects and ignores dependency caches"
       changedTime,
     );
     assert.notEqual(
-      listWorkspaceEntries(workspace, 10).version,
+      (await listWorkspaceEntries(workspace, 10)).version,
       initialVersion,
     );
   } finally {
@@ -63,17 +63,47 @@ test("workspace listing includes sibling projects and ignores dependency caches"
   }
 });
 
-test("listing reports omitted files even when they share one directory", () => {
+test("default listing includes files and nested directories beyond 2000 entries", async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cloudink-large-"));
+  try {
+    for (let i = 0; i < 2001; i++)
+      fs.writeFileSync(path.join(workspace, `${i}.txt`), "");
+    const nested = path.join(workspace, "project", "nested");
+    fs.mkdirSync(nested, { recursive: true });
+    const tail = path.join(nested, "tail.txt");
+    fs.writeFileSync(tail, "a");
+    const listing = await listWorkspaceEntries(workspace);
+    assert.equal(listing.truncated, false);
+    assert.equal(listing.files.length, 2002);
+    assert.deepEqual(listing.directories, ["project", "project/nested"]);
+    assert.ok(
+      listing.files.some((file) => file.path === "project/nested/tail.txt"),
+    );
+    assert.equal(
+      (await listWorkspaceEntries(workspace)).version,
+      listing.version,
+    );
+    fs.writeFileSync(tail, "updated");
+    assert.notEqual(
+      (await listWorkspaceEntries(workspace)).version,
+      listing.version,
+    );
+  } finally {
+    fs.rmSync(workspace, { recursive: true });
+  }
+});
+
+test("listing reports omitted files even when they share one directory", async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cloudink-cap-"));
   try {
     for (let i = 0; i < 3; i++)
       fs.writeFileSync(path.join(workspace, `${i}.txt`), "x");
-    assert.equal(listWorkspaceEntries(workspace, 3).truncated, false);
-    const limited = listWorkspaceEntries(workspace, 2);
+    assert.equal((await listWorkspaceEntries(workspace, 3)).truncated, false);
+    const limited = await listWorkspaceEntries(workspace, 2);
     assert.equal(limited.files.length, 2);
     assert.equal(limited.truncated, true);
     fs.unlinkSync(path.join(workspace, "2.txt"));
-    const exact = listWorkspaceEntries(workspace, 2);
+    const exact = await listWorkspaceEntries(workspace, 2);
     assert.equal(exact.truncated, false);
     assert.notEqual(exact.version, limited.version);
   } finally {

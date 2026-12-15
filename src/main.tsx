@@ -857,9 +857,16 @@ function App() {
     () => workspaceFiles.map((file) => file.path),
     [workspaceFiles],
   );
-  const filteredWorkspaceFiles = workspaceFiles
-    .filter((file) => file.path.toLowerCase().includes(mentionQuery))
-    .slice(0, 12);
+  const filteredWorkspaceFiles = useMemo(() => {
+    const matches: WorkspaceFile[] = [];
+    if (!showMentionMenu) return matches;
+    for (const file of workspaceFiles) {
+      if (!file.path.toLowerCase().includes(mentionQuery)) continue;
+      matches.push(file);
+      if (matches.length === 12) break;
+    }
+    return matches;
+  }, [workspaceFiles, showMentionMenu, mentionQuery]);
   const filteredCommands = dynamicCommands.filter((command) =>
     command.name.startsWith(slashQuery),
   );
@@ -1908,7 +1915,8 @@ function App() {
               pages: PublishedPage[];
             }>
           ).catch(() => null);
-      const version = force ? "" : workspaceFilesVersionRef.current;
+      const version =
+        force || !workspaceFilesLoaded ? "" : workspaceFilesVersionRef.current;
       const result = (await api(
         `/workspace/files${version ? `?version=${encodeURIComponent(version)}` : ""}`,
         undefined,
@@ -1918,15 +1926,12 @@ function App() {
         version: string;
         files?: WorkspaceFile[];
         directories?: string[];
-        truncated?: boolean;
       };
       workspaceFilesVersionRef.current = result.version || "";
       if (result.changed && result.files) {
         setWorkspaceFiles(result.files);
         setWorkspaceDirectories(result.directories || []);
         void refreshOpenWorkspaceFiles(result.files, force);
-        if (result.truncated && !silent)
-          showWorkspaceNotice("文件较多，仅显示前 2000 个文件");
       }
       setWorkspaceFilesLoaded(true);
       void publicationsRequest?.then((publications) => {
@@ -4121,7 +4126,7 @@ function App() {
             onSave={(filePath) => void saveWorkspaceFile(filePath)}
             onClose={closeWorkspaceFile}
             onOpenSidebar={() => setMobileSessionsOpen(true)}
-            workspacePaths={workspaceFiles.map((file) => file.path)}
+            workspacePaths={workspacePaths}
             onOpenFile={openWorkspacePath}
             onReload={(filePath) => void reloadWorkspaceFile(filePath)}
           />
@@ -5629,18 +5634,23 @@ function buildFileTree(
     directories: [],
     files: [],
   };
+  const nodes = new Map<string, FileTreeNode>([["", root]]);
   const ensureDirectory = (directoryPath: string) => {
+    const existing = nodes.get(directoryPath);
+    if (existing) return existing;
     const parts = directoryPath.split("/").filter(Boolean);
     let node = root;
     for (const part of parts) {
-      let child = node.directories.find((directory) => directory.name === part);
+      const path = node.path ? `${node.path}/${part}` : part;
+      let child = nodes.get(path);
       if (!child) {
         child = {
           name: part,
-          path: node.path ? `${node.path}/${part}` : part,
+          path,
           directories: [],
           files: [],
         };
+        nodes.set(path, child);
         node.directories.push(child);
       }
       node = child;
@@ -5713,7 +5723,10 @@ function WorkspaceFileTree({
   onDropTarget: (event: React.DragEvent, directory: string) => void;
   onDropFiles: (event: React.DragEvent, directory: string) => void;
 }) {
-  const root = buildFileTree(files, directories);
+  const root = useMemo(
+    () => buildFileTree(files, directories),
+    [files, directories],
+  );
   const treeRef = useRef<HTMLDivElement>(null);
   const itemPositionsRef = useRef<Map<string, DOMRect>>(new Map());
   useLayoutEffect(() => {
@@ -5963,60 +5976,62 @@ function WorkspaceDirectory({
           <span>{node.name}</span>
         </summary>
       )}
-      <div className="file-directory-children">
-        {pendingEntry?.directory === node.path && (
-          <WorkspaceNewEntry
-            entry={pendingEntry}
-            onCreate={onCreateEntry}
-            onCancel={onCancelEntry}
-            saving={entrySaving}
-            error={entryError}
-          />
-        )}
-        {node.directories.map((directory) => (
-          <WorkspaceDirectory
-            key={directory.path}
-            node={directory}
-            activePath={activePath}
-            pendingEntry={pendingEntry}
-            pendingRename={pendingRename}
-            entrySaving={entrySaving}
-            entryError={entryError}
-            renameSaving={renameSaving}
-            renameError={renameError}
-            clipboard={clipboard}
-            dropDirectory={dropDirectory}
-            onOpenFile={onOpenFile}
-            onCreateEntry={onCreateEntry}
-            onCancelEntry={onCancelEntry}
-            onRename={onRename}
-            onCancelRename={onCancelRename}
-            onContextMenu={onContextMenu}
-            onDirectoryContextMenu={onDirectoryContextMenu}
-            onDropTarget={onDropTarget}
-            onDropFiles={onDropFiles}
-          />
-        ))}
-        {node.files.map((file) => (
-          <WorkspaceFileRow
-            key={file.path}
-            file={file}
-            active={file.path === activePath}
-            renaming={pendingRename?.path === file.path}
-            clipboardOperation={
-              clipboard?.file.path === file.path ? clipboard.operation : null
-            }
-            onOpenFile={onOpenFile}
-            onRename={onRename}
-            onCancelRename={onCancelRename}
-            nameSaving={renameSaving}
-            nameError={renameError}
-            onContextMenu={onContextMenu}
-            onDropTarget={onDropTarget}
-            onDropFiles={onDropFiles}
-          />
-        ))}
-      </div>
+      {open && (
+        <div className="file-directory-children">
+          {pendingEntry?.directory === node.path && (
+            <WorkspaceNewEntry
+              entry={pendingEntry}
+              onCreate={onCreateEntry}
+              onCancel={onCancelEntry}
+              saving={entrySaving}
+              error={entryError}
+            />
+          )}
+          {node.directories.map((directory) => (
+            <WorkspaceDirectory
+              key={directory.path}
+              node={directory}
+              activePath={activePath}
+              pendingEntry={pendingEntry}
+              pendingRename={pendingRename}
+              entrySaving={entrySaving}
+              entryError={entryError}
+              renameSaving={renameSaving}
+              renameError={renameError}
+              clipboard={clipboard}
+              dropDirectory={dropDirectory}
+              onOpenFile={onOpenFile}
+              onCreateEntry={onCreateEntry}
+              onCancelEntry={onCancelEntry}
+              onRename={onRename}
+              onCancelRename={onCancelRename}
+              onContextMenu={onContextMenu}
+              onDirectoryContextMenu={onDirectoryContextMenu}
+              onDropTarget={onDropTarget}
+              onDropFiles={onDropFiles}
+            />
+          ))}
+          {node.files.map((file) => (
+            <WorkspaceFileRow
+              key={file.path}
+              file={file}
+              active={file.path === activePath}
+              renaming={pendingRename?.path === file.path}
+              clipboardOperation={
+                clipboard?.file.path === file.path ? clipboard.operation : null
+              }
+              onOpenFile={onOpenFile}
+              onRename={onRename}
+              onCancelRename={onCancelRename}
+              nameSaving={renameSaving}
+              nameError={renameError}
+              onContextMenu={onContextMenu}
+              onDropTarget={onDropTarget}
+              onDropFiles={onDropFiles}
+            />
+          ))}
+        </div>
+      )}
     </details>
   );
 }
