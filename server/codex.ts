@@ -365,10 +365,34 @@ export function codexThreadIdFromEvent(event: CodexEvent) {
 }
 
 export function codexSandboxConfig(
-  permissionMode: "auto" | "plan" | "manual" | "acceptEdits",
+  permissionMode:
+    | "auto"
+    | "plan"
+    | "manual"
+    | "acceptEdits"
+    | "fullAccess"
+    | "requestApproval"
+    | "approveForMe",
   writableRoot?: string,
   networkAccess = false,
 ) {
+  if (permissionMode === "fullAccess")
+    return {
+      mode: "danger-full-access",
+      args: ["--dangerously-bypass-approvals-and-sandbox"],
+    };
+  if (permissionMode === "approveForMe")
+    return { mode: "workspace-write", args: ["--approve-for-me"] };
+  if (permissionMode === "requestApproval")
+    return {
+      mode: "workspace-write",
+      args: [
+        "-c",
+        'sandbox_mode="workspace-write"',
+        "-c",
+        'approval_policy="on-request"',
+      ],
+    };
   const mode =
     permissionMode === "plan" || permissionMode === "manual"
       ? "read-only"
@@ -414,13 +438,23 @@ export function runCodex(opts: {
   cwd: string;
   writableRoot?: string;
   threadId?: string;
-  permissionMode: "auto" | "plan" | "manual" | "acceptEdits";
+  permissionMode:
+    | "auto"
+    | "plan"
+    | "manual"
+    | "acceptEdits"
+    | "fullAccess"
+    | "requestApproval"
+    | "approveForMe";
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
   model?: string;
   signal: AbortSignal;
   uiContext?: { sessionId: string; authToken: string; apiBaseUrl: string };
 }) {
   const prompt = `${codexWebPrompt}\n\n${opts.prompt}`;
   const shared = ["--json", "--skip-git-repo-check"];
+  if (opts.effort)
+    shared.push("-c", `model_reasoning_effort=${JSON.stringify(opts.effort)}`);
   const model =
     opts.model && opts.model !== "CLI default"
       ? opts.model
@@ -437,8 +471,8 @@ export function runCodex(opts: {
     codexWorkspaceNetworkAccess(),
   );
   const args = opts.threadId
-    ? ["exec", "resume", ...shared, ...sandbox.args, opts.threadId, prompt]
-    : ["exec", ...shared, ...sandbox.args, "--cd", opts.cwd, prompt];
+    ? [...sandbox.args, "exec", "resume", ...shared, opts.threadId, prompt]
+    : [...sandbox.args, "exec", ...shared, "--cd", opts.cwd, prompt];
   const child = spawn(process.env.CODEX_CLI_PATH || "codex", args, {
     cwd: opts.cwd,
     env: {

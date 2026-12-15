@@ -56,7 +56,8 @@ CloudInk 是一个基于 React、Express、SQLite、Claude Code CLI 和 Codex CL
 - WebSearch 标题统一显示工具名和搜索词，展开后单独展示搜索内容及实际返回内容；兼容旧 Codex 将搜索词存入 OUT 的记录，避免重复标题和空对象输入。
 - 工具卡片直接显示文件路径或 Bash description，详情中展示折叠的 `IN` / `OUT`。
 - 工具调用轮文本自动归入 Thinking，只有最终回答保存为助手正文。
-- Claude 需要确认时，在输入框上方显示 Submit answer 面板。
+- Claude Code / Codex 需要确认时，在输入框上方显示 Submit answer 面板，并暂停当前执行；提交选择或自定义答案后继续同一会话。提交失败保留答案供重试，刷新可恢复待回答的问题，自定义答案内按 Enter 可提交完整答案。
+- 消息提交失败时保留输入供重试；参数校验失败与消息/附件为空分别提示。更新聊天权限等接口配置时，需要同步更新后端服务。
 - 回答支持复制、重试、耗时及输入/输出/缓存 Token 统计。
 - 中断后的会话可以通过“继续”恢复，避免返回 `No response requested.`。
 - 刷新正在执行的会话时会从后台运行状态恢复 Working 提示，并继续增量获取活动和最终回复；刷新浏览器不会主动中止 CLI 进程。
@@ -64,7 +65,8 @@ CloudInk 是一个基于 React、Express、SQLite、Claude Code CLI 和 Codex CL
 ### 输入与内容
 
 - Markdown、GFM、自动语言识别的代码语法高亮和 MathJax 数学公式渲染。
-- `Auto`、`Plan`、`Manual`、`Edit automatically` 四种执行模式。
+- Claude Code 提供 `Auto`、`Plan`、`Manual`、`Edit automatically` 四种执行模式；Codex 提供「完全访问」「请求批准」「帮我批准」。完全访问跳过沙箱和批准，请求批准使用工作区沙箱及 `on-request` 策略，帮我批准使用 CLI 自动审查。权限批准交互取决于 CLI，当前 `exec` 流不提供 Web 批准按钮。
+- 输入框底部提供轻度 / 中 / 高 / 极高 / MAX 五档模型强度，分别传给 Claude 的 `--effort` 和 Codex 的 `model_reasoning_effort`。强度和权限选择按后端分别保留，切换模型后端或历史会话时自动切换；具体档位支持取决于所选模型。
 - 输入框底部可切换 Claude Code / Codex 及各自真实配置的模型；Claude 模型来自 CLI 初始化信息，Codex 模型来自 `models_cache.json`、`config.toml` 或服务端配置。
 - Codex 的 Auto / Accept Edits 使用 `cloudink_workspace` 权限配置，允许读写当前用户工作区及项目内的 `.git`，支持暂存、提交等 Git 操作；Plan / Manual 继续只读。该配置继承 `:workspace` 的其他保护，网络访问沿用 `config.toml` 中的 `sandbox_workspace_write.network_access`。需要支持权限配置继承的 Codex CLI（当前验证版本 0.161.0）；不要在全局配置中另外设置 `sandbox_mode`，以免覆盖此权限配置。
 - `/` 菜单按当前后端动态读取 CLI、用户配置、插件和工作区中的 Commands/Skills 及真实 description。
@@ -94,7 +96,8 @@ CloudInk 是一个基于 React、Express、SQLite、Claude Code CLI 和 Codex CL
 
 - 定时任务使用五段 Cron 表达式，并支持 IANA 时区，例如 `Asia/Shanghai`。
 - 每个任务独立保存 Claude Code / Codex 后端、模型、执行模式，以及重叠时跳过或排队的策略。
-- 创建后由 CloudInk 在后台调度；每次执行都会生成独立会话，可以从执行记录进入聊天区域查看完整输入、Thinking、工具调用和最终回复。
+- 可选择项目（或用户根工作区）作为执行目录，并选择每次新建会话或固定会话。固定会话可选择同项目、同后端的已有会话，也可在首次执行时创建并持续复用上下文；旧任务默认每次新建。
+- 创建后由 CloudInk 在后台调度，可以从执行记录进入聊天区域查看完整输入、Thinking、工具调用和最终回复。
 - 任务可以立即运行、启用、暂停、编辑或删除；删除任务时会同时清理执行记录和关联的定时会话。
 - Claude Code 会话也可以通过内置的 CloudInk MCP 工具自然语言创建和管理同一套定时任务，页面与 Agent 操作共享数据库。
 

@@ -26,6 +26,7 @@ import {
   faFileVideo as legacyFileVideo,
   faFileZipper as legacyFileZipper,
   faHand as legacyHand,
+  faGaugeHigh as legacyGauge,
   faListCheck as legacyListCheck,
   faPenToSquare as legacyPen,
   faRotateRight as legacyRetry,
@@ -109,6 +110,7 @@ type Session = {
   id: string;
   title: string;
   updated_at: string;
+  recent_at: string;
   favorite: 0 | 1;
   username: string;
   backend?: "claude" | "codex";
@@ -150,7 +152,30 @@ type ResponseMetrics = {
   cacheReadTokens: number;
   cacheCreationTokens: number;
 };
-type ExecutionMode = "auto" | "plan" | "manual" | "acceptEdits";
+type ExecutionMode =
+  | "auto"
+  | "plan"
+  | "manual"
+  | "acceptEdits"
+  | "fullAccess"
+  | "requestApproval"
+  | "approveForMe";
+type ModelEffort = "low" | "medium" | "high" | "xhigh" | "max";
+const modelEfforts: {
+  value: ModelEffort;
+  label: string;
+  description: string;
+}[] = [
+  { value: "low", label: "轻度", description: "快速响应，适合简单任务" },
+  { value: "medium", label: "中", description: "平衡响应速度和推理深度" },
+  { value: "high", label: "高", description: "深入推理，适合复杂任务" },
+  { value: "xhigh", label: "极高", description: "投入更多推理，分析困难问题" },
+  {
+    value: "max",
+    label: "MAX",
+    description: "使用最高推理强度，可能需要更长时间",
+  },
+];
 type Attachment = {
   name: string;
   path: string;
@@ -301,6 +326,26 @@ const executionModes: Array<{
   },
 ];
 type SlashItem = { name: string; description: string };
+const codexExecutionModes: typeof executionModes = [
+  {
+    value: "fullAccess",
+    icon: legacyWand,
+    name: "完全访问",
+    description: "跳过批准并允许访问完整运行环境",
+  },
+  {
+    value: "requestApproval",
+    icon: legacyHand,
+    name: "请求批准",
+    description: "使用工作区沙箱，需要时请求批准",
+  },
+  {
+    value: "approveForMe",
+    icon: legacyPen,
+    name: "帮我批准",
+    description: "使用工作区沙箱，由 Codex 自动审查批准请求",
+  },
+];
 type ModelOption = { value: string; description: string };
 type BackendId = "claude" | "codex";
 type BackendOption = {
@@ -631,7 +676,12 @@ function App() {
     [active, setActive] = useState(sessionIdFromLocation),
     [messages, setMessages] = useState<Message[]>([]),
     [input, setInput] = useState(""),
-    [mode, setMode] = useState<ExecutionMode>("auto"),
+    [backendModes, setBackendModes] = useState<
+      Record<BackendId, ExecutionMode>
+    >({ claude: "auto", codex: "requestApproval" }),
+    [backendEfforts, setBackendEfforts] = useState<
+      Record<BackendId, ModelEffort>
+    >({ claude: "high", codex: "high" }),
     [currentBackend, setCurrentBackend] = useState<BackendId>("claude"),
     [backendOptions, setBackendOptions] = useState<BackendOption[]>([]),
     [currentModel, setCurrentModel] = useState("CLI default"),
@@ -655,6 +705,7 @@ function App() {
     [dynamicSkills, setDynamicSkills] = useState<SlashItem[]>([]),
     [slashItemsLoading, setSlashItemsLoading] = useState(false),
     [showModeMenu, setShowModeMenu] = useState(false),
+    [showEffortMenu, setShowEffortMenu] = useState(false),
     [showModelMenu, setShowModelMenu] = useState(false),
     [sidebarView, setSidebarView] = useState<"home" | "files" | "schedules">(
       "home",
@@ -691,6 +742,9 @@ function App() {
       () => localStorage.getItem("claude-ui-sidebar-collapsed") === "true",
     ),
     [pendingQuestion, setPendingQuestion] = useState<PendingQuestion | null>(
+      null,
+    ),
+    [submittingQuestionId, setSubmittingQuestionId] = useState<string | null>(
       null,
     ),
     [questionAnswers, setQuestionAnswers] = useState<Record<number, string[]>>(
@@ -763,6 +817,8 @@ function App() {
   const inputHighlightRef = useRef<HTMLDivElement>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const modeButtonRef = useRef<HTMLButtonElement>(null);
+  const effortMenuRef = useRef<HTMLDivElement>(null);
+  const effortButtonRef = useRef<HTMLButtonElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
@@ -789,6 +845,14 @@ function App() {
   const slashQuery = slashMatch?.[1].toLowerCase() || "";
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
   const mentionQuery = mentionMatch?.[1].toLowerCase() || "";
+  const recentSessions = useMemo(
+    () =>
+      [...sessions].sort(
+        (a, b) =>
+          b.recent_at.localeCompare(a.recent_at) || a.id.localeCompare(b.id),
+      ),
+    [sessions],
+  );
   const workspacePaths = useMemo(
     () => workspaceFiles.map((file) => file.path),
     [workspaceFiles],
@@ -803,8 +867,13 @@ function App() {
     skill.name.startsWith(slashQuery),
   );
   const slashMenuItems = [...filteredCommands, ...filteredSkills];
+  const availableModes =
+    currentBackend === "codex" ? codexExecutionModes : executionModes;
+  const mode = backendModes[currentBackend];
+  const effort = backendEfforts[currentBackend];
+  const activeEffort = modelEfforts.find((option) => option.value === effort)!;
   const activeMode =
-    executionModes.find((option) => option.value === mode) || executionModes[0];
+    availableModes.find((option) => option.value === mode) || availableModes[0];
   const activeSession = sessions.find((session) => session.id === active);
   const conversationProjectId = active
     ? activeSession?.project_id || ""
@@ -1221,6 +1290,7 @@ function App() {
     sendInFlightRef.current = false;
     setMessages([]);
     setBusy(false);
+    setSubmittingQuestionId(null);
     setPendingQuestion(null);
     setError("");
   }
@@ -1426,6 +1496,33 @@ function App() {
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [showModeMenu]);
+  useEffect(() => {
+    setShowEffortMenu(false);
+  }, [active, currentBackend, busy]);
+  useEffect(() => {
+    if (!showEffortMenu) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (
+        effortMenuRef.current?.contains(target) ||
+        effortButtonRef.current?.contains(target)
+      )
+        return;
+      setShowEffortMenu(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setShowEffortMenu(false);
+        effortButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [showEffortMenu]);
   useEffect(() => {
     if (!showModelMenu) return;
     const closeOnOutsideClick = (event: PointerEvent) => {
@@ -2417,14 +2514,15 @@ function App() {
     setShowMentionMenu(false);
     focusComposerAt(cursorPosition);
   }
-  async function send(e: React.FormEvent) {
-    e.preventDefault();
+  async function send(e?: React.FormEvent, submittedAnswer?: string) {
+    e?.preventDefault();
     if (viewingForeignSession) {
       setError("其他用户的历史会话为只读模式");
       return;
     }
+    const text = submittedAnswer ?? input;
     if (
-      (!input.trim() && !attachments.length) ||
+      (!text.trim() && !attachments.length) ||
       busy ||
       uploading ||
       sendInFlightRef.current
@@ -2435,8 +2533,8 @@ function App() {
     // run the same new conversation more than once.
     sendInFlightRef.current = true;
     runStateRevisionRef.current += 1;
-    const text = input;
     const answeredQuestionId = pendingQuestion?.toolUseId;
+    if (answeredQuestionId) setSubmittingQuestionId(answeredQuestionId);
     const sentAttachments = attachments;
     setAttachments([]);
     const userMessageId = localId("user");
@@ -2446,7 +2544,7 @@ function App() {
     const ownsResponse = () =>
       responseAbortRef.current === requestController;
     autoScrollRef.current = true;
-    setInput("");
+    if (submittedAnswer === undefined) setInput("");
     setBusy(true);
     setError("");
     setMessages((v) => [
@@ -2489,6 +2587,7 @@ function App() {
         body: JSON.stringify({
           content: text,
           mode,
+          effort,
           backend: currentBackend,
           model: currentModel === "CLI default" ? undefined : currentModel,
           attachments: sentAttachments,
@@ -2635,7 +2734,8 @@ function App() {
           sessionIdFromLocation() === id
         ) {
           setAttachments(sentAttachments);
-          setInput((current) => current || text);
+          if (submittedAnswer === undefined)
+            setInput((current) => current || text);
         }
       }
       if (
@@ -2654,6 +2754,11 @@ function App() {
     } finally {
       const isCurrentResponse = () =>
         ownsResponse() && sessionIdFromLocation() === id;
+      if (ownsResponse()) {
+        setSubmittingQuestionId((current) =>
+          current === answeredQuestionId ? null : current,
+        );
+      }
       if (id && isCurrentResponse()) await markSessionRead(id);
       if (isCurrentResponse()) await load().catch(() => undefined);
       if (id && isCurrentResponse()) {
@@ -2746,13 +2851,14 @@ function App() {
     navigateToSession(session.id);
     setMobileSessionsOpen(false);
   };
-  const renderSession = (session: Session) => {
+  const renderSession = (session: Session, section: "project" | "recent") => {
+    const menuId = `${section}-${session.id}`;
     const owned = session.username === me.username;
     return (
       <div
         className={"session " + (session.id === active ? "active" : "")}
         key={session.id}
-        data-session-menu={session.id}
+        data-session-menu={menuId}
         onClick={(event) => {
           if ((event.target as Element).closest("button")) return;
           selectSession(session);
@@ -2805,13 +2911,13 @@ function App() {
                   ),
                 });
                 setSessionMenuId((current) =>
-                  current === session.id ? "" : session.id,
+                  current === menuId ? "" : menuId,
                 );
               }}
             >
               <MoreHorizontal aria-hidden="true" />
             </button>
-            {sessionMenuId === session.id && (
+            {sessionMenuId === menuId && (
               <span
                 className="session-actions-menu"
                 style={sessionMenuPosition}
@@ -2877,7 +2983,7 @@ function App() {
                       className={!session.project_id ? "active" : ""}
                       onClick={() => void moveSessionToProject(session, null)}
                     >
-                      最近（无项目）
+                      无项目
                     </button>
                     {projects.map((project) => (
                       <button
@@ -3315,7 +3421,9 @@ function App() {
                               {expandedProjectIds.has(project.id) &&
                                 projectSessions.length > 0 && (
                                   <div className="project-session-list">
-                                    {projectSessions.map(renderSession)}
+                                    {projectSessions.map((session) =>
+                                      renderSession(session, "project"),
+                                    )}
                                   </div>
                                 )}
                             </div>
@@ -3329,9 +3437,9 @@ function App() {
                       </button>
                     </div>
                     <div className="recent-session-list">
-                      {sessions
-                        .filter((session) => !session.project_id)
-                        .map(renderSession)}
+                      {recentSessions.map((session) =>
+                        renderSession(session, "recent"),
+                      )}
                     </div>
                   </div>
                   {deletingProject && (
@@ -3343,7 +3451,7 @@ function App() {
                       >
                         <b>删除项目“{deletingProject.name}”？</b>
                         <p>
-                          仅删除项目记录，目录和文件会保留，历史会话将移动到“最近”。
+                          仅删除项目记录，目录和文件会保留，历史会话仍可在“最近”中查看。
                         </p>
                         <footer>
                           <button
@@ -4358,62 +4466,105 @@ function App() {
               </span>
             </div>
           )}
-          {pendingQuestion && (
-            <SubmitAnswerPanel
-              pending={pendingQuestion}
-              answers={questionAnswers}
-              customAnswers={customQuestionAnswers}
-              busy={busy}
-              onToggle={(questionIndex, label, multiSelect) =>
-                setQuestionAnswers((current) => {
-                  const selected = current[questionIndex] || [];
-                  return {
-                    ...current,
-                    [questionIndex]: multiSelect
-                      ? selected.includes(label)
-                        ? selected.filter((item) => item !== label)
-                        : [...selected, label]
-                      : [label],
-                  };
-                })
-              }
-              onCustomAnswer={(questionIndex, value) =>
-                setCustomQuestionAnswers((current) => ({
-                  ...current,
-                  [questionIndex]: value,
-                }))
-              }
-              onDismiss={() => {
-                const questionId = pendingQuestion.toolUseId;
-                void api(`/sessions/${active}/questions/dismiss`, {
-                  method: "POST",
-                  body: JSON.stringify({ questionId }),
-                })
-                  .then(() =>
-                    setPendingQuestion((current) =>
-                      current?.toolUseId === questionId ? null : current,
-                    ),
-                  )
-                  .catch((error) => setError((error as Error).message));
-              }}
-              onSubmit={() => {
-                const response = pendingQuestion.questions
-                  .map((question, index) => {
-                    const selections = questionAnswers[index] || [];
-                    const custom = customQuestionAnswers[index]?.trim();
-                    const answer = [
-                      ...selections,
-                      ...(custom ? [custom] : []),
-                    ].join(", ");
-                    return `${question.question}\n${answer}`;
+          {pendingQuestion &&
+            submittingQuestionId !== pendingQuestion.toolUseId && (
+              <SubmitAnswerPanel
+                pending={pendingQuestion}
+                answers={questionAnswers}
+                customAnswers={customQuestionAnswers}
+                busy={busy || viewingForeignSession}
+                onToggle={(questionIndex, label, multiSelect) =>
+                  setQuestionAnswers((current) => {
+                    const selected = current[questionIndex] || [];
+                    return {
+                      ...current,
+                      [questionIndex]: multiSelect
+                        ? selected.includes(label)
+                          ? selected.filter((item) => item !== label)
+                          : [...selected, label]
+                        : [label],
+                    };
                   })
-                  .join("\n\n");
-                setInput(response);
-                requestAnimationFrame(() =>
-                  composerFormRef.current?.requestSubmit(),
-                );
-              }}
-            />
+                }
+                onCustomAnswer={(questionIndex, value) =>
+                  setCustomQuestionAnswers((current) => ({
+                    ...current,
+                    [questionIndex]: value,
+                  }))
+                }
+                onDismiss={() => {
+                  const questionId = pendingQuestion.toolUseId;
+                  void api(`/sessions/${active}/questions/dismiss`, {
+                    method: "POST",
+                    body: JSON.stringify({ questionId }),
+                  })
+                    .then(() =>
+                      setPendingQuestion((current) =>
+                        current?.toolUseId === questionId ? null : current,
+                      ),
+                    )
+                    .catch((error) => setError((error as Error).message));
+                }}
+                onSubmit={() => {
+                  const response = pendingQuestion.questions
+                    .map((question, index) => {
+                      const selections = questionAnswers[index] || [];
+                      const custom = customQuestionAnswers[index]?.trim();
+                      const answer = [
+                        ...selections,
+                        ...(custom ? [custom] : []),
+                      ].join(", ");
+                      return `${question.question}\n${answer}`;
+                    })
+                    .join("\n\n");
+                  void send(undefined, response);
+                }}
+              />
+            )}
+          {showEffortMenu && (
+            <div
+              className="mode-menu"
+              ref={effortMenuRef}
+              role="listbox"
+              aria-label="模型强度"
+            >
+              <div className="mode-menu-heading">
+                <span>模型强度</span>
+                <small>
+                  {activeBackend?.label || currentBackend} · 控制推理深度
+                </small>
+              </div>
+              {modelEfforts.map((option) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={option.value === effort}
+                  className={option.value === effort ? "active" : ""}
+                  key={option.value}
+                  onClick={() => {
+                    setBackendEfforts((previous) => ({
+                      ...previous,
+                      [currentBackend]: option.value,
+                    }));
+                    setShowEffortMenu(false);
+                    requestAnimationFrame(() => textareaRef.current?.focus());
+                  }}
+                >
+                  <span className="mode-icon" aria-hidden="true">
+                    <LegacyIcon icon={legacyGauge} />
+                  </span>
+                  <span className="mode-copy">
+                    <b>{option.label}</b>
+                    <small>{option.description}</small>
+                  </span>
+                  {option.value === effort && (
+                    <span className="mode-check">
+                      <LegacyIcon icon={legacyCheck} />
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
           )}
           {showModeMenu && (
             <div className="mode-menu" ref={modeMenuRef}>
@@ -4421,13 +4572,16 @@ function App() {
                 <span>执行模式</span>
                 <small>控制工具调用和文件修改方式</small>
               </div>
-              {executionModes.map((option) => (
+              {availableModes.map((option) => (
                 <button
                   type="button"
                   className={option.value === mode ? "active" : ""}
                   key={option.value}
                   onClick={() => {
-                    setMode(option.value);
+                    setBackendModes((previous) => ({
+                      ...previous,
+                      [currentBackend]: option.value,
+                    }));
                     setShowModeMenu(false);
                     requestAnimationFrame(() => textareaRef.current?.focus());
                   }}
@@ -4725,7 +4879,10 @@ function App() {
                 setShowMentionMenu(hasMention);
                 if (hasMention) void loadWorkspaceFiles();
                 if (hasSlash && !showSlashMenu) void refreshSlashItems();
-                if (hasSlash || hasMention) setShowModeMenu(false);
+                if (hasSlash || hasMention) {
+                  setShowModeMenu(false);
+                  setShowEffortMenu(false);
+                }
                 if (hasSlash) setShowMentionMenu(false);
                 if (hasMention) setShowSlashMenu(false);
               }}
@@ -4852,6 +5009,7 @@ function App() {
                     );
                   setShowSlashMenu(true);
                   void refreshSlashItems();
+                  setShowEffortMenu(false);
                   setShowModeMenu(false);
                   setShowModelMenu(false);
                   requestAnimationFrame(() => textareaRef.current?.focus());
@@ -4871,6 +5029,7 @@ function App() {
                 disabled={viewingForeignSession || busy}
                 onClick={() => {
                   setShowModelMenu((visible) => !visible);
+                  setShowEffortMenu(false);
                   setShowModeMenu(false);
                   setShowSlashMenu(false);
                 }}
@@ -4885,6 +5044,30 @@ function App() {
                 </span>
               </button>
               <button
+                ref={effortButtonRef}
+                type="button"
+                className="mode-picker effort-picker"
+                title={`${activeBackend?.label || currentBackend} 模型强度`}
+                aria-label={`${activeBackend?.label || currentBackend} 模型强度，当前为 ${activeEffort.label}`}
+                aria-expanded={showEffortMenu}
+                aria-haspopup="listbox"
+                disabled={viewingForeignSession || busy}
+                onClick={() => {
+                  setShowEffortMenu((visible) => !visible);
+                  setShowModeMenu(false);
+                  setShowModelMenu(false);
+                  setShowSlashMenu(false);
+                  setShowMentionMenu(false);
+                }}
+              >
+                <LegacyIcon
+                  className="mode-picker-icon"
+                  icon={legacyGauge}
+                  aria-hidden="true"
+                />
+                <span>{activeEffort.label}</span>
+              </button>
+              <button
                 ref={modeButtonRef}
                 type="button"
                 className="mode-picker"
@@ -4893,6 +5076,7 @@ function App() {
                 aria-expanded={showModeMenu}
                 onClick={() => {
                   setShowModeMenu((visible) => !visible);
+                  setShowEffortMenu(false);
                   setShowModelMenu(false);
                   setShowSlashMenu(false);
                 }}
@@ -5309,6 +5493,12 @@ function SubmitAnswerPanel({
             ) : null}
             <input
               type="text"
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing)
+                  return;
+                event.preventDefault();
+                if (!busy && complete) onSubmit();
+              }}
               value={customAnswers[questionIndex] || ""}
               onChange={(event) =>
                 onCustomAnswer(questionIndex, event.target.value)

@@ -11,11 +11,13 @@ import rehypeHighlight from "rehype-highlight";
 import rehypeMathjax from "rehype-mathjax/browser";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import remarkMathDelimiters from "./remark-math-delimiters";
 import { resolveWorkspaceLink } from "./workspace-links";
 import { resolveMarkdownImageUrl } from "./workspace-preview";
 
 const BASE_PATH = import.meta.env.BASE_URL;
 let mathJaxLoader: Promise<void> | undefined;
+let mathJaxQueue = Promise.resolve();
 
 function containsMath(content: string) {
   return /(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(^|[^\\])\$[^$\n]+\$)/m.test(
@@ -23,32 +25,42 @@ function containsMath(content: string) {
   );
 }
 
-function loadMathJax() {
-  if (window.MathJax?.typesetPromise) return Promise.resolve();
-  if (mathJaxLoader) return mathJaxLoader;
-  mathJaxLoader = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[data-cloudink-mathjax="true"]',
-    );
-    if (existing) {
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(), { once: true });
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = `${BASE_PATH}mathjax/tex-chtml.js`;
-    script.defer = true;
-    script.dataset.cloudinkMathjax = "true";
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("MathJax 加载失败"));
-    document.head.appendChild(script);
-  });
+async function loadMathJax() {
+  if (!mathJaxLoader) {
+    mathJaxLoader = (async () => {
+      if (!window.MathJax?.typesetPromise) {
+        // React owns the document; typeset only explicitly selected preview roots.
+        window.MathJax = { startup: { typeset: false } };
+        await new Promise<void>((resolve, reject) => {
+          const script = document.createElement("script");
+          // TeX commands can autoload sibling input/tex/extensions/*.js assets.
+          // Keep those local resources alongside this bundle for workspace docs.
+          script.src = `${BASE_PATH}mathjax/tex-chtml.js`;
+          script.dataset.cloudinkMathjax = "true";
+          script.onload = () => resolve();
+          script.onerror = () => {
+            script.remove();
+            reject(new Error("MathJax 加载失败"));
+          };
+          document.head.appendChild(script);
+        });
+      }
+      // The script load event precedes MathJax's asynchronous initialization.
+      await window.MathJax?.startup?.promise;
+      if (!window.MathJax?.typesetPromise)
+        throw new Error("MathJax 初始化失败");
+    })().catch((error) => {
+      mathJaxLoader = undefined;
+      throw error;
+    });
+  }
   return mathJaxLoader;
 }
 
 declare global {
   interface Window {
     MathJax?: {
+      startup?: { typeset?: boolean; promise?: Promise<void> };
       typesetClear?: (nodes: Element[]) => void;
       typesetPromise?: (nodes: Element[]) => Promise<void>;
     };
@@ -69,22 +81,40 @@ function RenderedMarkdown({
   markdownPath?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  // File links change the text-node structure too. Replace the entire typeset
+  // subtree when those inputs change, then typeset the fresh Markdown DOM.
+  const renderKey = JSON.stringify([
+    children,
+    streaming,
+    workspacePaths,
+    markdownPath,
+    Boolean(onOpenWorkspaceFile),
+  ]);
   useEffect(() => {
     if (streaming || !containsMath(children)) return;
     const root = rootRef.current;
     if (!root) return;
-    void loadMathJax()
-      .then(() => {
-        window.MathJax?.typesetClear?.([root]);
-        return window.MathJax?.typesetPromise?.([root]);
+    let cancelled = false;
+    mathJaxQueue = mathJaxQueue
+      .then(async () => {
+        await loadMathJax();
+        if (cancelled || !root.isConnected) return;
+        await window.MathJax?.typesetPromise?.([root]);
       })
       .catch(() => undefined);
-  }, [children, streaming]);
+    return () => {
+      cancelled = true;
+      // Wait for an in-flight typeset before releasing its MathJax records.
+      mathJaxQueue = mathJaxQueue.then(() => {
+        window.MathJax?.typesetClear?.([root]);
+      });
+    };
+  }, [renderKey]);
 
   return (
-    <div className="markdown-content" ref={rootRef}>
+    <div className="markdown-content" ref={rootRef} key={renderKey}>
       <Markdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={[remarkGfm, remarkMath, remarkMathDelimiters]}
         rehypePlugins={[
           [rehypeHighlight, { detect: true, ignoreMissing: true }],
           rehypeMathjax,
@@ -314,6 +344,12 @@ export default memo(
   (previous, next) =>
     previous.children === next.children &&
     previous.streaming === next.streaming &&
-    previous.workspacePaths === next.workspacePaths &&
-    previous.markdownPath === next.markdownPath,
+    (previous.workspacePaths === next.workspacePaths ||
+      ((previous.workspacePaths?.length ?? 0) ===
+        (next.workspacePaths?.length ?? 0) &&
+        (previous.workspacePaths ?? []).every(
+          (path, index) => path === next.workspacePaths?.[index],
+        ))) &&
+    previous.markdownPath === next.markdownPath &&
+    Boolean(previous.onOpenWorkspaceFile) === Boolean(next.onOpenWorkspaceFile),
 );

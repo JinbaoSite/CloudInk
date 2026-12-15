@@ -38,6 +38,7 @@ test("new and resumed Codex runs select the Git-writable profile and preserve ne
         cwd: root,
         writableRoot: root,
         permissionMode: "auto",
+        effort: "max",
         threadId,
         signal: new AbortController().signal,
         uiContext: {
@@ -53,6 +54,7 @@ test("new and resumed Codex runs select the Git-writable profile and preserve ne
       const [code] = await once(child, "close");
       assert.equal(code, 0);
       const args = JSON.parse(output) as string[];
+      assert.ok(args.includes('model_reasoning_effort="max"'));
       assert.ok(args.includes('default_permissions="cloudink_workspace"'));
       assert.ok(
         args.some(
@@ -127,6 +129,20 @@ test("Git write access stays scoped to each user and read-only modes remain read
       },
     );
   }
+});
+
+test("maps Codex-specific permissions to CLI approval controls", () => {
+  assert.deepEqual(codexSandboxConfig("fullAccess").args, [
+    "--dangerously-bypass-approvals-and-sandbox",
+  ]);
+  assert.deepEqual(codexSandboxConfig("approveForMe").args, [
+    "--approve-for-me",
+  ]);
+  assert.ok(
+    codexSandboxConfig("requestApproval").args.includes(
+      'approval_policy="on-request"',
+    ),
+  );
 });
 
 test("extracts Codex thread id and final agent message", () => {

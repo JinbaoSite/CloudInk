@@ -12,6 +12,9 @@ type ScheduledTask = {
   timezone: string;
   backend: "claude" | "codex";
   model: string | null;
+  project_id: string | null;
+  session_mode: "new" | "fixed";
+  fixed_session_id: string | null;
   permission_mode: "auto" | "plan" | "manual" | "acceptEdits";
   overlap_policy: "skip" | "queue";
   next_run_at: string | null;
@@ -142,8 +145,8 @@ function createSessionForRun(task: ScheduledTask, scheduledFor: string) {
     hour12: false,
   }).format(new Date(scheduledFor));
   db.prepare(
-    `INSERT INTO sessions(id,user_id,title,claude_session_id,created_at,updated_at,favorite,backend)
-     VALUES(?,?,?,?,?,?,0,?)`,
+    `INSERT INTO sessions(id,user_id,title,claude_session_id,created_at,updated_at,favorite,backend,project_id)
+     VALUES(?,?,?,?,?,?,0,?,?)`,
   ).run(
     sessionId,
     task.user_id,
@@ -152,6 +155,7 @@ function createSessionForRun(task: ScheduledTask, scheduledFor: string) {
     now,
     now,
     task.backend,
+    task.project_id,
   );
   return sessionId;
 }
@@ -170,14 +174,46 @@ export function enqueueScheduledTask(
   if (liveRun && task.overlap_policy === "skip")
     throw new Error("上一次执行尚未完成，本次未加入队列");
   const runId = crypto.randomUUID();
-  const sessionId = createSessionForRun(task, scheduledFor);
+  if (
+    task.project_id &&
+    !db
+      .prepare("SELECT 1 FROM projects WHERE id=? AND user_id=?")
+      .get(task.project_id, task.user_id)
+  )
+    throw new Error("任务项目不存在，请重新配置");
+  const reuse = task.session_mode === "fixed" && task.fixed_session_id;
+  if (
+    reuse &&
+    !db
+      .prepare(
+        "SELECT 1 FROM sessions WHERE id=? AND user_id=? AND backend=? AND project_id IS ?",
+      )
+      .get(reuse, task.user_id, task.backend, task.project_id)
+  )
+    throw new Error("固定会话不存在或与任务项目、后端不一致");
+  const sessionId = reuse || createSessionForRun(task, scheduledFor);
   try {
     db.prepare(
-      `INSERT INTO scheduled_task_runs(id,task_id,session_id,scheduled_for,status,created_at)
-       VALUES(?,?,?,?, 'queued', ?)`,
-    ).run(runId, task.id, sessionId, scheduledFor, new Date().toISOString());
+      `INSERT INTO scheduled_task_runs(id,task_id,session_id,scheduled_for,status,created_at,owns_session)
+       VALUES(?,?,?,?, 'queued', ?,?)`,
+    ).run(
+      runId,
+      task.id,
+      sessionId,
+      scheduledFor,
+      new Date().toISOString(),
+      reuse ? 0 : 1,
+    );
+    if (task.session_mode === "fixed" && !reuse)
+      db.prepare(
+        "UPDATE scheduled_tasks SET fixed_session_id=? WHERE id=?",
+      ).run(sessionId, task.id);
   } catch (error) {
-    db.prepare("DELETE FROM sessions WHERE id=?").run(sessionId);
+    if (!reuse)
+      db.prepare("DELETE FROM sessions WHERE id=? AND user_id=?").run(
+        sessionId,
+        task.user_id,
+      );
     throw error;
   }
   return { id: runId, sessionId };
@@ -369,6 +405,14 @@ function startQueuedRuns(port: number) {
   }>;
   for (const run of runs) {
     if (activeScheduledRuns.has(run.id)) continue;
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM scheduled_task_runs WHERE session_id=? AND status='running'",
+        )
+        .get(run.session_id)
+    )
+      continue;
     void executeRun(run, port);
   }
 }

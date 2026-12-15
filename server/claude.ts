@@ -250,6 +250,7 @@ export function runClaude(opts: {
   sessionId: string;
   resume: boolean;
   permissionMode: "auto" | "plan" | "manual" | "acceptEdits";
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
   model?: string;
   authToken: string;
   apiBaseUrl: string;
@@ -288,6 +289,7 @@ export function runClaude(opts: {
     opts.tools ?? "default",
   ];
   const model = opts.model || process.env.CLAUDE_MODEL;
+  if (opts.effort) args.push("--effort", opts.effort);
   if (model) args.push("--model", model);
   if (opts.resume) args.push("--resume", opts.sessionId);
   else args.push("--session-id", opts.sessionId);

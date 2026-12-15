@@ -45,6 +45,7 @@
 - 用户根工作区必须使用 `<WORKSPACE_DIR>/<username>`；未配置时使用 `<DATA_DIR>/workspaces/<username>`，不能回退到所有用户共享的同一个目录。项目只能绑定该用户根工作区内的目录，所有项目 API 必须同时校验 `project.id + 当前 user_id`。
 - 附件路径必须解析到当前用户工作区内，并防止目录穿越。
 - 定时任务及执行记录的读取、修改、立即运行和删除必须校验任务所有者；由执行记录创建的会话继续遵守普通会话鉴权。
+- 定时任务保存 project_id、session_mode（new/fixed）和 fixed_session_id；固定会话必须属于任务所有者且项目、后端一致。scheduled_task_runs.owns_session 标识任务创建的会话，删除任务不得删除用户选择的已有会话。GET /api/scheduled-task-sessions 仅返回当前用户的候选会话。
 - 不得将其他用户的邮箱、用户名、项目、任务、会话标题或文件路径返回给当前用户。
 
 ### 会话保存
@@ -63,6 +64,7 @@
 - 用户消息位于右侧，助手消息位于左侧，不显示 avatar。
 - 输入框固定在聊天区域底部，消息列表独立滚动。
 - 输入框使用普通 Enter 发送；`Ctrl+Enter` 和 `Shift+Enter` 必须插入换行，输入法仍在组合文字时不得误发送。
+- 消息请求的 schema 校验失败必须返回参数错误及字段，只有内容与附件确实均为空才返回“消息或附件不能为空”；服务端未接受的消息必须保留输入供重试。新增权限值等 API 变更必须更新线上后端，不能只构建前端；更新前检查活动任务。
 - NDJSON 必须逐行解析，并保留未完成的 buffer。
 - `delta` 追加到当前助手消息。
 - 不得把一次 CLI 执行中的所有 `text_delta` 无条件拼成最终回答。完整 assistant message 含有 `tool_use` 时，该轮文本属于执行过程，必须用 `replace_answer` 从正文撤回并归入 Thinking；只有终止轮文本可以持久化为助手正文。
@@ -77,6 +79,7 @@
 - 编辑工具使用独立的多文件差异视图，逐文件显示折叠标题、变更类型和增删统计；新增行用绿色背景、删除行用红色背景。`@@` 解析为区块标题，标准 unified diff 按真实行号递增，apply_patch 无行号区块不得补造行号。文件头不渲染为代码；区块内的 `+++` / `---` 仍可能是正常代码变更，必须按补丁结构识别。保留原始内容入口，无逐行差异时明确说明。
 - 带 `parent_tool_use_id` 的子 Agent `text_delta` 不能拼入最终助手正文；子 Agent 的完整 text block 必须作为可渲染 Markdown 的 Agent activity 展示和持久化。
 - `question` 事件必须在输入框上方呈现 Submit answer 面板；提交答案后要继续同一个 Web 会话。
+- Claude 与 Codex 收到结构化反问后必须暂停 CLI，正常结束该轮流，不能等 CLI 自行退出而让提交按钮永久禁用。答案必须直接传给发送函数，不得依赖先 setInput 再 requestSubmit 的渲染时序；自定义答案 Enter 不得误发聊天草稿，提交失败必须保留选择和自定义内容。
 - 助手正文末尾保留复制、重试、耗时和 Token 统计控件；重试应复用对应的用户问题，而不是复制助手答案。
 - Token 统计必须是当前回复的逐轮消耗，不能直接展示 Codex resumed thread 的累计 usage；累计值只可作为下一轮差分基线。
 - 回答期间发送按钮必须切换为中止按钮；中止应关闭浏览器流和 Claude 子进程、保留部分输出且不显示为错误。
@@ -99,6 +102,10 @@
 - `acceptEdits`
 
 修改 Mode 时同步检查 UI 文案、图标、Zod schema，以及 Claude/Codex 两个运行器的映射。
+
+聊天接口额外接受 Codex 权限 `fullAccess` / `requestApproval` / `approveForMe`，分别映射全局 `--dangerously-bypass-approvals-and-sandbox`、工作区沙箱与 `approval_policy="on-request"`、全局 `--approve-for-me`，全局参数必须位于 `exec` / `resume` 之前。Claude 请求必须拒绝这些 Codex 专用值。定时任务和旧客户端继续使用原四种模式及原沙箱配置。当前 exec 输出流没有 Web 权限批准交互。
+
+聊天 `effort` 允许 `low` / `medium` / `high` / `xhigh` / `max`，分别传到 Claude `--effort` 和 Codex `model_reasoning_effort`。前端按后端分别保留当前强度与权限，随当前会话后端切换，不得把 Codex 专用权限传入 Claude。
 
 - 后端值只允许 `claude` 或 `codex`，会话、定时任务、请求 schema 和 UI 类型必须一致。
 - 模型菜单使用 Claude Code / Codex Tab 分组；选中 Tab 与弹窗背景融为一体，不使用额外底框。

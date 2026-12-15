@@ -60,7 +60,21 @@ if(args.at(-1).endsWith('ask native')){startUnsafe();
     const claudeCli = path.join(dir, "fake-claude.mjs");
     fs.writeFileSync(
       claudeCli,
-      "#!/usr/bin/env node\nconsole.log(JSON.stringify({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'partial answer'}}}));setInterval(()=>{},1000);",
+      `#!/usr/bin/env node
+import fs from 'node:fs';import path from 'node:path';
+const args=process.argv.slice(2),prompt=args[args.indexOf('-p')+1];
+const emit=v=>console.log(JSON.stringify(v));
+if(args.includes('--resume')){
+ const original=fs.readFileSync(path.join(process.cwd(),'claude-question-session'),'utf8');
+ if(args[args.indexOf('--resume')+1]!==original||!prompt.includes('只修改 recsys/index.md'))process.exit(2);
+ emit({type:'result',result:'已收到用户选择，继续执行。'});process.exit(0);
+}
+if(prompt.endsWith('ask claude')){
+ fs.writeFileSync(path.join(process.cwd(),'claude-question-session'),args[args.indexOf('--session-id')+1]);
+ emit({type:'assistant',message:{content:[{type:'tool_use',id:'claude-ask',name:'mcp__ui__ask_user',input:{questions:[{question:'只修改推荐算法，还是所有分类？',options:[{label:'只修改 recsys/index.md'},{label:'修改所有分类，非单篇论文文章保留原日期'}]}]}}]}});
+ setTimeout(()=>{fs.writeFileSync(path.join(process.cwd(),'continued-without-answer'),'unsafe');process.exit(0)},5000);
+}else{emit({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'partial answer'}}});setInterval(()=>{},1000);}
+`,
       { mode: 0o700 },
     );
     const server = spawn(
@@ -159,6 +173,52 @@ if(args.at(-1).endsWith('ask native')){startUnsafe();
         .map((value) => value.split(";")[0])
         .join("; ");
       await t.test(
+        "recent activity follows replies across project changes",
+        async () => {
+          const session = await (
+            await request("/api/sessions", "POST", { backend: "codex" })
+          ).json();
+          const recentAt = async () => {
+            const sessions = await (await request("/api/sessions")).json();
+            return sessions.find((row: { id: string }) => row.id === session.id)
+              .recent_at;
+          };
+          assert.equal(await recentAt(), session.created_at);
+          const response = await request(
+            `/api/sessions/${session.id}/messages`,
+            "POST",
+            {
+              content: "search stream",
+              backend: "codex",
+            },
+          );
+          await response.text();
+          const repliedAt = await recentAt();
+          assert.ok(repliedAt > session.created_at);
+          const project = await (
+            await request("/api/projects", "POST", {
+              name: "Recent",
+              directory: "Recent",
+            })
+          ).json();
+          assert.ok(project.id);
+          const moved = await request(`/api/sessions/${session.id}`, "PATCH", {
+            title: "Renamed",
+            project_id: project.id,
+          });
+          assert.equal(moved.status, 200);
+          assert.equal(await recentAt(), repliedAt);
+          const otherSessions = await (
+            await fetch(base + "/api/sessions", {
+              headers: { cookie: otherCookie },
+            })
+          ).json();
+          assert.ok(
+            !otherSessions.some((row: { id: string }) => row.id === session.id),
+          );
+        },
+      );
+      await t.test(
         "project images survive history reload and moving a chat",
         async () => {
           const project = await (
@@ -222,15 +282,54 @@ if(args.at(-1).endsWith('ask native')){startUnsafe();
           );
         },
       );
-      for (const source of ["native", "mcp"])
+      await t.test(
+        "message validation distinguishes empty content from invalid parameters",
+        async () => {
+          const url =
+            "/api/sessions/00000000-0000-0000-0000-000000000000/messages";
+          const empty = await request(url, "POST", { content: "   " });
+          assert.equal(empty.status, 400);
+          assert.equal((await empty.json()).error, "消息或附件不能为空");
+          const invalid = await request(url, "POST", {
+            content: "非空消息",
+            mode: "invalid-mode",
+          });
+          assert.equal(invalid.status, 400);
+          assert.deepEqual(await invalid.json(), {
+            error: "消息参数无效，请刷新页面后重试",
+            fields: ["mode"],
+          });
+          for (const mode of [
+            "requestApproval",
+            "fullAccess",
+            "approveForMe",
+          ]) {
+            const valid = await request(url, "POST", {
+              content: "非空消息",
+              backend: "codex",
+              mode,
+              effort: "high",
+            });
+            assert.equal(
+              valid.status,
+              404,
+              `${mode} must pass request validation`,
+            );
+            assert.equal((await valid.json()).error, "会话不存在");
+          }
+        },
+      );
+
+      for (const source of ["native", "mcp", "claude"])
         await t.test(source, async () => {
+          const backend = source === "claude" ? "claude" : "codex";
           const session = await (
-            await request("/api/sessions", "POST", { backend: "codex" })
+            await request("/api/sessions", "POST", { backend })
           ).json();
           const response = await request(
             `/api/sessions/${session.id}/messages`,
             "POST",
-            { content: `ask ${source}`, backend: "codex" },
+            { content: `ask ${source}`, backend },
           );
           assert.equal(response.status, 200);
           const events = (await response.text())
@@ -289,7 +388,7 @@ if(args.at(-1).endsWith('ask native')){startUnsafe();
             "POST",
             {
               content: "stale answer",
-              backend: "codex",
+              backend,
               questionId: "wrong-id",
             },
           );
@@ -304,7 +403,7 @@ if(args.at(-1).endsWith('ask native')){startUnsafe();
             "POST",
             {
               content: "只修改 recsys/index.md",
-              backend: "codex",
+              backend,
               questionId: run.pendingQuestion.toolUseId,
             },
           );
@@ -326,6 +425,20 @@ if(args.at(-1).endsWith('ask native')){startUnsafe();
                 message.content === "只修改 recsys/index.md",
             ),
           );
+          const duplicate = await request(
+            `/api/sessions/${session.id}/messages`,
+            "POST",
+            {
+              content: "重复提交",
+              backend,
+              questionId: run.pendingQuestion.toolUseId,
+            },
+          );
+          assert.equal(duplicate.status, 409);
+          const afterDuplicate = await (
+            await request(`/api/sessions/${session.id}/messages`)
+          ).json();
+          assert.equal(afterDuplicate.length, history.length);
         });
 
       await t.test(

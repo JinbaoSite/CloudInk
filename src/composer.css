@@ -379,6 +379,21 @@
   gap: 7px;
 }
 
+@media (max-width: 700px) {
+  .composer-actions {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .composer-actions-right {
+    flex: 1;
+    justify-content: flex-end;
+    gap: 2px;
+  }
+  .composer .model-picker {
+    max-width: 120px;
+  }
+}
+
 .composer-actions-left {
   position: relative;
   display: flex;

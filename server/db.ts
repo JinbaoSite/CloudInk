@@ -41,6 +41,21 @@ const projectColumns = db
 const scheduledTaskColumns = db
   .prepare("PRAGMA table_info(scheduled_tasks)")
   .all() as Array<{ name: string }>;
+for (const [name, definition] of [
+  ["project_id", "TEXT"],
+  ["session_mode", "TEXT NOT NULL DEFAULT 'new'"],
+  ["fixed_session_id", "TEXT"],
+]) {
+  if (!scheduledTaskColumns.some((column) => column.name === name))
+    db.exec(`ALTER TABLE scheduled_tasks ADD COLUMN ${name} ${definition}`);
+}
+const runColumns = db
+  .prepare("PRAGMA table_info(scheduled_task_runs)")
+  .all() as Array<{ name: string }>;
+if (!runColumns.some((column) => column.name === "owns_session"))
+  db.exec(
+    "ALTER TABLE scheduled_task_runs ADD COLUMN owns_session INTEGER NOT NULL DEFAULT 1",
+  );
 if (!scheduledTaskColumns.some((column) => column.name === "backend")) {
   db.exec(
     "ALTER TABLE scheduled_tasks ADD COLUMN backend TEXT NOT NULL DEFAULT 'claude'",

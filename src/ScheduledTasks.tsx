@@ -14,6 +14,9 @@ type BackendOption = {
   models: ModelOption[];
 };
 type ScheduledTask = {
+  project_id: string | null;
+  session_mode: "new" | "fixed";
+  fixed_session_id: string | null;
   id: string;
   name: string;
   prompt: string;
@@ -53,6 +56,9 @@ type ScheduledRun = {
 };
 type ScheduleKind = "minutes" | "hours" | "daily" | "weekly" | "custom";
 type TaskDraft = {
+  projectId: string;
+  sessionMode: "new" | "fixed";
+  fixedSessionId: string;
   name: string;
   prompt: string;
   scheduleKind: ScheduleKind;
@@ -69,6 +75,9 @@ type TaskDraft = {
 };
 
 const emptyDraft = (backend: BackendId, model: string): TaskDraft => ({
+  projectId: "",
+  sessionMode: "new",
+  fixedSessionId: "",
   name: "",
   prompt: "",
   scheduleKind: "daily",
@@ -182,10 +191,41 @@ export default function ScheduledTasks({
   onOpenSidebar: () => void;
 }) {
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [formOpen, setFormOpen] = useState(false);
+  const [projects, setProjects] = useState<Array<{ id: string; name: string }>>(
+    [],
+  );
+  const [sessions, setSessions] = useState<
+    Array<{
+      id: string;
+      title: string;
+      backend: BackendId;
+      project_id: string | null;
+    }>
+  >([]);
+  useEffect(() => {
+    if (!formOpen) return;
+    let canceled = false;
+    void taskApi("/projects")
+      .then((result) => {
+        if (!canceled) setProjects(result.projects);
+      })
+      .catch((error) => setNotice((error as Error).message));
+    void taskApi("/scheduled-task-sessions")
+      .then((result) => {
+        if (!Array.isArray(result)) throw new Error("会话列表加载失败");
+        if (!canceled) setSessions(result);
+      })
+      .catch((error) => {
+        if (!canceled) setNotice((error as Error).message);
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [formOpen]);
   const [selectedId, setSelectedId] = useState("");
   const [runs, setRuns] = useState<ScheduledRun[]>([]);
   const [loading, setLoading] = useState(true);
-  const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState("");
   const [draft, setDraft] = useState(() =>
     emptyDraft(currentBackend, currentModel),
@@ -249,6 +289,9 @@ export default function ScheduledTasks({
   const openEdit = (task: ScheduledTask) => {
     setEditingId(task.id);
     setDraft({
+      projectId: task.project_id || "",
+      sessionMode: task.session_mode || "new",
+      fixedSessionId: task.fixed_session_id || "",
       name: task.name,
       prompt: task.prompt,
       scheduleKind: "custom",
@@ -275,6 +318,10 @@ export default function ScheduledTasks({
     setNotice("");
     try {
       const body = {
+        projectId: draft.projectId || null,
+        sessionMode: draft.sessionMode,
+        fixedSessionId:
+          draft.sessionMode === "fixed" ? draft.fixedSessionId || null : null,
         name: draft.name,
         prompt: draft.prompt,
         cronExpression: cronFromDraft(draft),
@@ -307,6 +354,9 @@ export default function ScheduledTasks({
     await taskApi(`/scheduled-tasks/${task.id}`, {
       method: "PUT",
       body: JSON.stringify({
+        projectId: task.project_id,
+        sessionMode: task.session_mode,
+        fixedSessionId: task.fixed_session_id,
         name: task.name,
         prompt: task.prompt,
         cronExpression: task.cron_expression,
@@ -442,6 +492,15 @@ export default function ScheduledTasks({
                 </div>
               </div>
               <div className="schedule-summary-grid">
+                <div>
+                  <span>项目 / 会话</span>
+                  <b>
+                    {selectedTask.project_id ? "项目工作区" : "用户根工作区"} ·{" "}
+                    {selectedTask.session_mode === "fixed"
+                      ? "固定会话"
+                      : "每次新建会话"}
+                  </b>
+                </div>
                 <div>
                   <span>下次执行</span>
                   <b>
@@ -603,6 +662,68 @@ export default function ScheduledTasks({
             </label>
             <div className="schedule-form-row">
               <label>
+                <span>项目</span>
+                <select
+                  value={draft.projectId}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      projectId: event.target.value,
+                      fixedSessionId: "",
+                    })
+                  }
+                >
+                  <option value="">用户根工作区</option>
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>会话</span>
+                <select
+                  value={draft.sessionMode}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      sessionMode: event.target
+                        .value as TaskDraft["sessionMode"],
+                    })
+                  }
+                >
+                  <option value="new">每次新建会话</option>
+                  <option value="fixed">固定会话</option>
+                </select>
+              </label>
+            </div>
+            {draft.sessionMode === "fixed" && (
+              <label>
+                <span>选择固定会话</span>
+                <select
+                  value={draft.fixedSessionId}
+                  onChange={(event) =>
+                    setDraft({ ...draft, fixedSessionId: event.target.value })
+                  }
+                >
+                  <option value="">首次执行时创建，后续持续复用</option>
+                  {sessions
+                    .filter(
+                      (session) =>
+                        session.backend === draft.backend &&
+                        (session.project_id || "") === draft.projectId,
+                    )
+                    .map((session) => (
+                      <option key={session.id} value={session.id}>
+                        {session.title}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
+            <div className="schedule-form-row">
+              <label>
                 <span>执行周期</span>
                 <select
                   value={draft.scheduleKind}
@@ -719,6 +840,7 @@ export default function ScheduledTasks({
                     setDraft({
                       ...draft,
                       backend,
+                      fixedSessionId: "",
                       model: option?.model || "CLI default",
                     });
                   }}
@@ -837,7 +959,7 @@ export default function ScheduledTasks({
               <h2 id="schedule-delete-title">删除定时任务？</h2>
               <p id="schedule-delete-description">
                 任务 <b>“{deleteTarget.name}”</b>{" "}
-                将被永久删除，同时清除全部执行记录和关联的聊天内容。
+                将被永久删除，同时清除执行记录及任务创建的会话。手动选择的已有会话会保留。
               </p>
               <span>此操作无法撤销。</span>
             </div>

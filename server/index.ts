@@ -574,6 +574,41 @@ const scheduledTaskPayload = z.object({
   mode: z.enum(["auto", "plan", "manual", "acceptEdits"]).default("auto"),
   overlapPolicy: z.enum(["skip", "queue"]).default("skip"),
   enabled: z.boolean().default(true),
+  projectId: z.string().min(1).nullable().optional(),
+  sessionMode: z.enum(["new", "fixed"]).default("new"),
+  fixedSessionId: z.string().min(1).nullable().optional(),
+});
+function scheduledTargetError(
+  userId: string,
+  data: z.infer<typeof scheduledTaskPayload>,
+) {
+  if (
+    data.projectId &&
+    !db
+      .prepare("SELECT 1 FROM projects WHERE id=? AND user_id=?")
+      .get(data.projectId, userId)
+  )
+    return "项目不存在";
+  if (
+    data.sessionMode === "fixed" &&
+    data.fixedSessionId &&
+    !db
+      .prepare(
+        "SELECT 1 FROM sessions WHERE id=? AND user_id=? AND backend=? AND project_id IS ?",
+      )
+      .get(data.fixedSessionId, userId, data.backend, data.projectId || null)
+  )
+    return "固定会话不存在或与所选项目、后端不一致";
+  return null;
+}
+app.get("/api/scheduled-task-sessions", requireAuth, (req, res) => {
+  return res.json(
+    db
+      .prepare(
+        "SELECT id,title,backend,project_id FROM sessions WHERE user_id=? ORDER BY updated_at DESC",
+      )
+      .all((req as AuthedRequest).userId),
+  );
 });
 app.get("/api/scheduled-tasks", requireAuth, (req, res) => {
   const uid = (req as AuthedRequest).userId;
@@ -595,6 +630,11 @@ app.post("/api/scheduled-tasks", requireAuth, (req, res) => {
     return res.status(400).json({ error: "定时任务配置无效" });
   if (!validateTimezone(payload.data.timezone))
     return res.status(400).json({ error: "时区无效" });
+  const targetError = scheduledTargetError(
+    (req as AuthedRequest).userId,
+    payload.data,
+  );
+  if (targetError) return res.status(400).json({ error: targetError });
   let nextRun: string;
   try {
     nextRun = nextRunAt(payload.data.cronExpression, payload.data.timezone);
@@ -607,8 +647,8 @@ app.post("/api/scheduled-tasks", requireAuth, (req, res) => {
   const now = new Date().toISOString();
   db.prepare(
     `INSERT INTO scheduled_tasks(id,user_id,name,prompt,cron_expression,timezone,backend,model,
-     permission_mode,overlap_policy,enabled,next_run_at,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     permission_mode,overlap_policy,enabled,next_run_at,created_at,updated_at,project_id,session_mode,fixed_session_id)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     id,
     (req as AuthedRequest).userId,
@@ -624,6 +664,11 @@ app.post("/api/scheduled-tasks", requireAuth, (req, res) => {
     payload.data.enabled ? nextRun : null,
     now,
     now,
+    payload.data.projectId || null,
+    payload.data.sessionMode,
+    payload.data.sessionMode === "fixed"
+      ? payload.data.fixedSessionId || null
+      : null,
   );
   return res.status(201).json({ id, next_run_at: nextRun });
 });
@@ -636,6 +681,8 @@ app.put("/api/scheduled-tasks/:id", requireAuth, (req, res) => {
     .prepare("SELECT id FROM scheduled_tasks WHERE id=? AND user_id=?")
     .get(req.params.id, uid);
   if (!task) return res.status(404).json({ error: "定时任务不存在" });
+  const targetError = scheduledTargetError(uid, payload.data);
+  if (targetError) return res.status(400).json({ error: targetError });
   let nextRun: string;
   try {
     nextRun = nextRunAt(payload.data.cronExpression, payload.data.timezone);
@@ -646,7 +693,7 @@ app.put("/api/scheduled-tasks/:id", requireAuth, (req, res) => {
   }
   db.prepare(
     `UPDATE scheduled_tasks SET name=?,prompt=?,cron_expression=?,timezone=?,backend=?,model=?,
-     permission_mode=?,overlap_policy=?,enabled=?,next_run_at=?,updated_at=?
+     permission_mode=?,overlap_policy=?,enabled=?,next_run_at=?,updated_at=?,project_id=?,session_mode=?,fixed_session_id=?
      WHERE id=? AND user_id=?`,
   ).run(
     payload.data.name,
@@ -660,6 +707,11 @@ app.put("/api/scheduled-tasks/:id", requireAuth, (req, res) => {
     payload.data.enabled ? 1 : 0,
     payload.data.enabled ? nextRun : null,
     new Date().toISOString(),
+    payload.data.projectId || null,
+    payload.data.sessionMode,
+    payload.data.sessionMode === "fixed"
+      ? payload.data.fixedSessionId || null
+      : null,
     req.params.id,
     uid,
   );
@@ -711,7 +763,7 @@ app.delete("/api/scheduled-tasks/:id", requireAuth, (req, res) => {
     return res.status(409).json({ error: "任务正在执行，暂时不能删除" });
   const sessionIds = db
     .prepare(
-      "SELECT session_id FROM scheduled_task_runs WHERE task_id=? AND session_id IS NOT NULL",
+      "SELECT DISTINCT session_id FROM scheduled_task_runs WHERE task_id=? AND session_id IS NOT NULL AND owns_session=1 AND NOT EXISTS (SELECT 1 FROM scheduled_tasks t WHERE t.id<>scheduled_task_runs.task_id AND t.fixed_session_id=scheduled_task_runs.session_id)",
     )
     .all(req.params.id) as Array<{ session_id: string }>;
   db.transaction(() => {
@@ -719,8 +771,10 @@ app.delete("/api/scheduled-tasks/:id", requireAuth, (req, res) => {
       req.params.id,
       uid,
     );
-    const deleteSession = db.prepare("DELETE FROM sessions WHERE id=?");
-    for (const row of sessionIds) deleteSession.run(row.session_id);
+    const deleteSession = db.prepare(
+      "DELETE FROM sessions WHERE id=? AND user_id=?",
+    );
+    for (const row of sessionIds) deleteSession.run(row.session_id, uid);
   })();
   return res.status(204).end();
 });
@@ -1534,30 +1588,30 @@ app.get("/api/sessions", requireAuth, (req, res) => {
       .get(projectId, uid)
   )
     return res.status(404).json({ error: "项目不存在" });
+  const sessionQuery = `
+    SELECT s.id,s.title,s.created_at,s.updated_at,s.favorite,s.backend,s.project_id,u.username,
+           COALESCE(s.last_assistant_at,
+                    (SELECT MAX(m.created_at) FROM messages m
+                     WHERE m.session_id=s.id AND m.role='assistant'),
+                    s.created_at) AS recent_at,
+           CASE WHEN s.last_assistant_at IS NOT NULL AND
+                     (s.last_read_at IS NULL OR s.last_assistant_at>s.last_read_at)
+                THEN 1 ELSE 0 END AS unread
+    FROM sessions s JOIN users u ON u.id=s.user_id`;
   const sessions =
     user.username === ROOT_USERNAME
       ? db
           .prepare(
-            `SELECT s.id,s.title,s.created_at,s.updated_at,s.favorite,s.backend,s.project_id,u.username,
-                    CASE WHEN s.last_assistant_at IS NOT NULL AND
-                                   (s.last_read_at IS NULL OR s.last_assistant_at>s.last_read_at)
-                         THEN 1 ELSE 0 END AS unread
-           FROM sessions s JOIN users u ON u.id=s.user_id
+            `${sessionQuery}
            WHERE (?='' OR (?='unassigned' AND s.project_id IS NULL) OR s.project_id=?)
-             AND NOT EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.session_id=s.id)
            ORDER BY u.username,s.favorite DESC,s.updated_at DESC`,
           )
           .all(projectId, projectId, projectId)
       : db
           .prepare(
-            `SELECT s.id,s.title,s.created_at,s.updated_at,s.favorite,s.backend,s.project_id,u.username,
-                    CASE WHEN s.last_assistant_at IS NOT NULL AND
-                                   (s.last_read_at IS NULL OR s.last_assistant_at>s.last_read_at)
-                         THEN 1 ELSE 0 END AS unread
-           FROM sessions s JOIN users u ON u.id=s.user_id
+            `${sessionQuery}
            WHERE s.user_id=?
              AND (?='' OR (?='unassigned' AND s.project_id IS NULL) OR s.project_id=?)
-             AND NOT EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.session_id=s.id)
            ORDER BY s.favorite DESC,s.updated_at DESC`,
           )
           .all(uid, projectId, projectId, projectId);
@@ -1818,16 +1872,31 @@ app.post("/api/sessions/:id/messages", requireAuth, async (req, res) => {
         )
         .max(10)
         .default([]),
-      mode: z.enum(["auto", "plan", "manual", "acceptEdits"]).default("auto"),
+      mode: z
+        .enum([
+          "auto",
+          "plan",
+          "manual",
+          "acceptEdits",
+          "fullAccess",
+          "requestApproval",
+          "approveForMe",
+        ])
+        .default("auto"),
+      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
       backend: z.enum(["claude", "codex"]).default("claude"),
       model: z.string().trim().min(1).max(160).optional(),
       questionId: z.string().min(1).max(200).optional(),
     })
     .safeParse(req.body);
-  if (
-    !body.success ||
-    (!body.data.content.trim() && !body.data.attachments.length)
-  )
+  if (!body.success)
+    return res.status(400).json({
+      error: "消息参数无效，请刷新页面后重试",
+      fields: [
+        ...new Set(body.error.issues.map((issue) => issue.path.join("."))),
+      ],
+    });
+  if (!body.data.content.trim() && !body.data.attachments.length)
     return res.status(400).json({ error: "消息或附件不能为空" });
   const uid = (req as AuthedRequest).userId;
   const user = db.prepare("SELECT username FROM users WHERE id=?").get(uid) as
@@ -1862,6 +1931,11 @@ app.post("/api/sessions/:id/messages", requireAuth, async (req, res) => {
   ).n;
   const backend = (count === 0 ? body.data.backend : s.backend || "claude") as
     "claude" | "codex";
+  if (
+    backend === "claude" &&
+    ["fullAccess", "requestApproval", "approveForMe"].includes(body.data.mode)
+  )
+    return res.status(400).json({ error: "Claude Code 不支持该权限模式" });
   if (count === 0 && s.backend !== backend)
     db.prepare("UPDATE sessions SET backend=? WHERE id=?").run(backend, s.id);
   const now = new Date().toISOString();
@@ -2014,6 +2088,7 @@ app.post("/api/sessions/:id/messages", requireAuth, async (req, res) => {
         : s.codex_thread_id || undefined,
       permissionMode: body.data.mode,
       model: body.data.model,
+      effort: body.data.effort,
       signal: abort.signal,
       uiContext: {
         sessionId: s.id,
@@ -2230,8 +2305,10 @@ app.post("/api/sessions/:id/messages", requireAuth, async (req, res) => {
     cwd,
     sessionId: claudeSessionId,
     resume: count > 0 && !restartClaudeSession,
-    permissionMode: body.data.mode,
+    permissionMode: body.data.mode as
+      "auto" | "plan" | "manual" | "acceptEdits",
     model: body.data.model,
+    effort: body.data.effort,
     authToken: claudeAuthToken,
     apiBaseUrl: `http://127.0.0.1:${process.env.PORT || 3001}`,
     signal: abort.signal,
@@ -2271,6 +2348,9 @@ app.post("/api/sessions/:id/messages", requireAuth, async (req, res) => {
       s.id,
     );
     sendEvent({ type: "question", question });
+    // A question pauses this turn even when the CLI keeps waiting or tries
+    // to continue. The submitted answer resumes the same CLI session.
+    abort.abort();
   };
   const processClaudeLine = (line: string) => {
     if (!line.trim()) return;
@@ -2465,7 +2545,7 @@ app.post("/api/sessions/:id/messages", requireAuth, async (req, res) => {
     }
     persistInterruption(savedAssistantMessageId);
     sendEvent(
-      code === 0 || activeRun.interruptedAt
+      code === 0 || activeRun.interruptedAt || activeRun.waitingForInput
         ? { type: "done" }
         : { type: "error", error: stderr || `Claude 退出码 ${code}` },
     );
