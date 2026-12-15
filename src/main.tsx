@@ -135,6 +135,7 @@ type Activity = {
   output?: string;
 };
 type Message = {
+  attachments?: Attachment[];
   id?: string;
   cursor?: number;
   role: "user" | "assistant" | "activity" | "metrics" | "interruption";
@@ -150,7 +151,12 @@ type ResponseMetrics = {
   cacheCreationTokens: number;
 };
 type ExecutionMode = "auto" | "plan" | "manual" | "acceptEdits";
-type Attachment = { name: string; path: string; size: number };
+type Attachment = {
+  name: string;
+  path: string;
+  previewPath: string;
+  size: number;
+};
 type WorkspaceFile = {
   name: string;
   path: string;
@@ -2432,6 +2438,7 @@ function App() {
     const text = input;
     const answeredQuestionId = pendingQuestion?.toolUseId;
     const sentAttachments = attachments;
+    setAttachments([]);
     const userMessageId = localId("user");
     const assistantMessageId = localId("assistant");
     const requestController = new AbortController();
@@ -2446,6 +2453,7 @@ function App() {
       ...v,
       {
         id: userMessageId,
+        attachments: sentAttachments,
         role: "user",
         created_at: new Date().toISOString(),
         content: [
@@ -2458,6 +2466,7 @@ function App() {
       { id: assistantMessageId, role: "assistant", content: "" },
     ]);
     let id = active;
+    let messageAccepted = false;
     try {
       if (!id) {
         const s = await api("/sessions", {
@@ -2488,6 +2497,7 @@ function App() {
       });
       if (!ownsResponse()) return;
       if (!r.ok) throw new Error((await r.json()).error);
+      messageAccepted = true;
       if (answeredQuestionId) {
         setPendingQuestion((current) =>
           current?.toolUseId === answeredQuestionId ? null : current,
@@ -2502,7 +2512,6 @@ function App() {
             : session,
         ),
       );
-      setAttachments([]);
       const reader = r.body!.getReader(),
         decoder = new TextDecoder();
       let buf = "";
@@ -2613,14 +2622,21 @@ function App() {
       );
     } catch (e) {
       if (!ownsResponse()) return;
-      if (!id) {
+      if (!messageAccepted) {
         setMessages((items) =>
           items.filter(
             (message) =>
               message.id !== userMessageId && message.id !== assistantMessageId,
           ),
         );
-        setInput((current) => current || text);
+        if (
+          !requestController.signal.aborted &&
+          responseAbortRef.current === requestController &&
+          sessionIdFromLocation() === id
+        ) {
+          setAttachments(sentAttachments);
+          setInput((current) => current || text);
+        }
       }
       if (
         requestController.signal.aborted ||
@@ -4173,12 +4189,35 @@ function App() {
               );
             }
             if (m.role === "metrics") return null;
+            const images = m.attachments?.filter((file) =>
+              IMAGE_ATTACHMENT_PATTERN.test(file.name),
+            );
             const messageKey = m.id || `${m.role}-${i}`;
             const streamingThisMessage =
               m.role === "assistant" && busy && i === messages.length - 1;
             return (
               <article className={m.role} key={m.id || i}>
                 <div className="bubble">
+                  {images && images.length > 0 && (
+                    <div className="message-images">
+                      {images.map((file, index) => (
+                        <img
+                          key={index}
+                          src={workspacePreviewUrl(
+                            file.previewPath,
+                            viewingForeignSession
+                              ? activeSession?.username
+                              : "",
+                          )}
+                          alt={file.name}
+                          loading="lazy"
+                          onError={(event) => {
+                            event.currentTarget.hidden = true;
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
                   {m.role === "assistant" ? (
                     <ReactMarkdown
                       streaming={busy && i === messages.length - 1}
@@ -4631,8 +4670,7 @@ function App() {
                     {image ? (
                       <img
                         src={workspacePreviewUrl(
-                          attachment.path,
-                          me.isRoot ? me.username : "",
+                          attachment.previewPath,
                         )}
                         alt={attachment.name}
                       />

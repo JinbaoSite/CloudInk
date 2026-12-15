@@ -1504,6 +1504,7 @@ app.post("/api/files", requireAuth, (req, res) => {
     if (files.length === 0)
       return res.status(400).json({ error: "请选择文件" });
 
+    const root = projectWorkspaceFor(uid)!;
     const saved = files.map((file) => {
       const original = path.basename(file.originalname).slice(0, 180);
       const workspace = projectWorkspaceFor(uid, requestedProjectId(req));
@@ -1511,6 +1512,7 @@ app.post("/api/files", requireAuth, (req, res) => {
       return {
         name: original,
         path: path.relative(workspace, file.path).split(path.sep).join("/"),
+        previewPath: path.relative(root, file.path).split(path.sep).join("/"),
         size: file.size,
       };
     });
@@ -1676,30 +1678,33 @@ app.get("/api/sessions/:id/messages", requireAuth, (req, res) => {
     .catch(0)
     .parse(req.query.after_cursor);
   const includeRecent = req.query.include_recent === "1";
-  res.json(
-    includeRecent
-      ? db
-          .prepare(
-            `SELECT rowid AS cursor,id,role,content,created_at
-             FROM messages
+  const messages = includeRecent
+    ? db
+        .prepare(
+          `SELECT m.rowid AS cursor,m.id,m.role,m.content,m.created_at,a.files
+             FROM messages m LEFT JOIN message_attachments a ON a.message_id=m.id
              WHERE session_id=? AND (
-               rowid>? OR rowid IN (
+               m.rowid>? OR m.rowid IN (
                  SELECT rowid FROM messages
                  WHERE session_id=? AND role='activity'
                  ORDER BY rowid DESC LIMIT 12
                )
              )
-             ORDER BY rowid`,
-          )
-          .all(req.params.id, afterCursor, req.params.id)
-      : db
-          .prepare(
-            `SELECT rowid AS cursor,id,role,content,created_at
-             FROM messages
-             WHERE session_id=? AND rowid>?
-             ORDER BY rowid`,
-          )
-          .all(req.params.id, afterCursor),
+             ORDER BY m.rowid`,
+        )
+        .all(req.params.id, afterCursor, req.params.id)
+    : db
+        .prepare(
+          `SELECT m.rowid AS cursor,m.id,m.role,m.content,m.created_at,a.files
+             FROM messages m LEFT JOIN message_attachments a ON a.message_id=m.id
+             WHERE session_id=? AND m.rowid>?
+             ORDER BY m.rowid`,
+        )
+        .all(req.params.id, afterCursor);
+  res.json(
+    (messages as { files: string | null }[]).map(({ files, ...message }) =>
+      files ? { ...message, attachments: JSON.parse(files) } : message,
+    ),
   );
 });
 app.delete("/api/sessions/:id", requireAuth, (req, res) => {
@@ -1912,13 +1917,30 @@ app.post("/api/sessions/:id/messages", requireAuth, async (req, res) => {
       s.id,
     );
   }
-  db.prepare("INSERT INTO messages VALUES(?,?,?,?,?)").run(
-    crypto.randomUUID(),
-    s.id,
-    "user",
-    displayContent,
-    now,
-  );
+  const userMessageId = crypto.randomUUID();
+  db.transaction(() => {
+    db.prepare("INSERT INTO messages VALUES(?,?,?,?,?)").run(
+      userMessageId,
+      s.id,
+      "user",
+      displayContent,
+      now,
+    );
+    if (body.data.attachments.length) {
+      // Keep previews relative to the owner's root even if the chat moves.
+      const root = projectWorkspaceFor(uid)!;
+      const files = body.data.attachments.map((file) => ({
+        ...file,
+        previewPath: path
+          .relative(root, path.resolve(workspace, file.path))
+          .split(path.sep)
+          .join("/"),
+      }));
+      db.prepare(
+        "INSERT INTO message_attachments(message_id,files) VALUES(?,?)",
+      ).run(userMessageId, JSON.stringify(files));
+    }
+  })();
   db.prepare("UPDATE sessions SET pending_question=NULL WHERE id=?").run(s.id);
   const scheduledSession = db
     .prepare("SELECT 1 FROM scheduled_task_runs WHERE session_id=? LIMIT 1")

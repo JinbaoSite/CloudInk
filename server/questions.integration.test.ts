@@ -36,7 +36,7 @@ const emit=v=>console.log(JSON.stringify(v));
 const args=process.argv.slice(2),resume=args.includes('resume'),thread=resume?args.at(-2):crypto.randomUUID();
 emit({type:'thread.started',thread_id:thread});
 const mode=args.at(-1);
-if(mode.endsWith('search stream')){for(let n=0;n<2;n++)emit({type:'item.started',item:{type:'web_search',id:'search-1',query:'paper date'}});emit({type:'item.completed',item:{type:'web_search',id:'search-1',query:'paper date'}});emit({type:'item.completed',item:{type:'web_search',id:'search-2',query:'paper date'}});emit({type:'item.completed',item:{type:'agent_message',text:'search finished'}});emit({type:'turn.completed'});process.exit(0);}
+if(mode.includes('search stream')){for(let n=0;n<2;n++)emit({type:'item.started',item:{type:'web_search',id:'search-1',query:'paper date'}});emit({type:'item.completed',item:{type:'web_search',id:'search-1',query:'paper date'}});emit({type:'item.completed',item:{type:'web_search',id:'search-2',query:'paper date'}});emit({type:'item.completed',item:{type:'agent_message',text:'search finished'}});emit({type:'turn.completed'});process.exit(0);}
 if(mode.endsWith('stream interrupt')||mode.endsWith('silent interrupt')){if(mode.endsWith('stream interrupt'))emit({type:'item.completed',item:{type:'agent_message',text:'partial answer'}});setInterval(()=>{},1000);await new Promise(()=>{});}
 if(mode.endsWith('failure')){emit({type:'turn.failed',error:{message:'fixture failure'}});process.exit(1);}
 
@@ -158,6 +158,70 @@ if(args.at(-1).endsWith('ask native')){startUnsafe();
         .getSetCookie()
         .map((value) => value.split(";")[0])
         .join("; ");
+      await t.test(
+        "project images survive history reload and moving a chat",
+        async () => {
+          const project = await (
+            await request("/api/projects", "POST", {
+              name: "Images",
+              directory: "Images",
+            })
+          ).json();
+          const form = new FormData();
+          const png = Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/eQAAAAASUVORK5CYII=",
+            "base64",
+          );
+          form.append(
+            "files",
+            new Blob([png], { type: "image/png" }),
+            "image.png",
+          );
+          const upload = await fetch(
+            base + "/api/files?project_id=" + project.id,
+            {
+              method: "POST",
+              headers: { cookie },
+              body: form,
+            },
+          );
+          assert.equal(upload.status, 201);
+          const [image] = (await upload.json()).files;
+          assert.notEqual(image.path, image.previewPath);
+          const session = await (
+            await request("/api/sessions", "POST", {
+              project_id: project.id,
+              backend: "codex",
+            })
+          ).json();
+          const url = "/api/sessions/" + session.id;
+          const response = await request(url + "/messages", "POST", {
+            content: "search stream",
+            backend: "codex",
+            attachments: [{ ...image, previewPath: "wrong.png" }],
+          });
+          assert.equal(response.status, 200);
+          await response.text();
+          const moved = await request(url, "PATCH", { project_id: null });
+          assert.equal(moved.status, 200);
+          for (const suffix of ["", "?after_cursor=0&include_recent=1"]) {
+            const [message] = await (
+              await request(url + "/messages" + suffix)
+            ).json();
+            assert.deepEqual(message.attachments, [image]);
+          }
+          const preview = "/api/workspace/preview/" + image.previewPath;
+          assert.deepEqual(
+            Buffer.from(await (await request(preview)).arrayBuffer()),
+            png,
+          );
+          assert.equal(
+            (await fetch(base + preview, { headers: { cookie: otherCookie } }))
+              .status,
+            404,
+          );
+        },
+      );
       for (const source of ["native", "mcp"])
         await t.test(source, async () => {
           const session = await (

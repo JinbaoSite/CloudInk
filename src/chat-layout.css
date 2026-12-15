@@ -110,3 +110,18 @@ article.assistant {
     max-width: 85%;
   }
 }
+
+.message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.message-images img {
+  width: min(128px, 32vw);
+  height: min(112px, 28vw);
+  object-fit: contain;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 60%);
+  margin-bottom: 6px;
+}
