@@ -125,3 +125,63 @@ article.assistant {
   background: rgb(255 255 255 / 60%);
   margin-bottom: 6px;
 }
+
+.messages .earlier-messages {
+  display: block;
+  margin: 0 auto 12px;
+  padding: 10px 16px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 20px;
+}
+
+.turn-progress {
+  margin: 0 0 12px;
+  color: #74787f;
+  font-size: 13px;
+}
+.messages .turn-toggle {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 36px;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.turn-toggle:hover,
+.turn-toggle[aria-expanded="true"] {
+  color: #34383e;
+}
+.turn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.turn-toggle svg {
+  flex: none;
+}
+.turn-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.turn-detail {
+  margin: 4px 0 18px 5px;
+  padding: 4px 0 4px 14px;
+  border-left: 2px solid #e8e9eb;
+  overflow-wrap: anywhere;
+}
+.turn-usage {
+  margin-top: 8px;
+  line-height: 1.7;
+}
+@media (max-width: 700px) {
+  .messages .turn-toggle {
+    min-height: 44px;
+  }
+}

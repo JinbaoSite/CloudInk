@@ -1,11 +1,9 @@
+import { Component, memo, useEffect, useRef, type ReactNode } from "react";
+import { linkWorkspaceMentions } from "./WorkspaceMentionText";
 import {
-  Component,
-  Fragment,
-  memo,
-  useEffect,
-  useRef,
-  type ReactNode,
-} from "react";
+  workspacePathVersion,
+  workspacePathFromToken,
+} from "./workspace-mentions";
 import Markdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeMathjax from "rehype-mathjax/browser";
@@ -86,7 +84,7 @@ function RenderedMarkdown({
   const renderKey = JSON.stringify([
     children,
     streaming,
-    workspacePaths,
+    workspacePathVersion(workspacePaths),
     markdownPath,
     Boolean(onOpenWorkspaceFile),
   ]);
@@ -228,65 +226,6 @@ function RenderedMarkdown({
         {children}
       </Markdown>
     </div>
-  );
-}
-
-function workspacePathFromToken(token: string, workspacePaths: string[]) {
-  const normalized = token.trim().replace(/^@/, "");
-  return workspacePaths.includes(normalized) ? normalized : null;
-}
-
-function linkWorkspaceMentions(
-  content: ReactNode,
-  workspacePaths: string[],
-  onOpenWorkspaceFile?: (path: string) => void,
-): ReactNode {
-  if (!onOpenWorkspaceFile || !workspacePaths.length) return content;
-  if (Array.isArray(content))
-    return content.map((child, index) => (
-      <Fragment key={index}>
-        {linkWorkspaceMentions(child, workspacePaths, onOpenWorkspaceFile)}
-      </Fragment>
-    ));
-  if (typeof content !== "string") return content;
-  const paths = [...workspacePaths].sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(
-    `(@?(?:${paths.map(escapeRegex).join("|")}))`,
-    "g",
-  );
-  return content.split(pattern).map((part, index) => {
-    const path = workspacePathFromToken(part, workspacePaths);
-    return path ? (
-      <button
-        type="button"
-        className="workspace-file-mention"
-        title={`在 Workspace 中打开 ${path}`}
-        onClick={() => onOpenWorkspaceFile(path)}
-        key={`${path}-${index}`}
-      >
-        {part}
-      </button>
-    ) : (
-      part
-    );
-  });
-}
-
-function escapeRegex(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export function WorkspaceMentionText({
-  children,
-  workspacePaths,
-  onOpenWorkspaceFile,
-}: {
-  children: string;
-  workspacePaths: string[];
-  onOpenWorkspaceFile: (path: string) => void;
-}) {
-  return (
-    <>{linkWorkspaceMentions(children, workspacePaths, onOpenWorkspaceFile)}</>
   );
 }
 

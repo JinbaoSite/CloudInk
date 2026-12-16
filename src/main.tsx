@@ -96,7 +96,8 @@ import "./markdown.css";
 import "./activity.css";
 import {
   findActivityInCurrentTurn,
-  preserveMessageOrder,
+  groupTurns,
+  formatElapsed,
 } from "./message-order";
 import "./composer.css";
 import "./workspace-editor.css";
@@ -140,6 +141,8 @@ type Message = {
   attachments?: Attachment[];
   id?: string;
   cursor?: number;
+  activityEnd?: number;
+  activityTime?: string;
   role: "user" | "assistant" | "activity" | "metrics" | "interruption";
   content: string;
   created_at?: string;
@@ -245,7 +248,22 @@ type FileTreeNode = {
 };
 const loadWorkspaceEditor = () => import("./WorkspaceEditor");
 const WorkspaceEditor = lazy(loadWorkspaceEditor);
-const MarkdownMessage = lazy(() => import("./MarkdownMessage"));
+type MarkdownProps = React.ComponentProps<
+  typeof import("./MarkdownMessage").default
+>;
+const MarkdownMessage = lazy<React.ComponentType<MarkdownProps>>(async () => {
+  try {
+    const module = await import("./MarkdownMessage");
+    if (module != null) return module;
+  } catch {
+    // Keep the conversation readable even if the dynamic import fails.
+  }
+  return {
+    default: ({ children }: MarkdownProps) => (
+      <div className="markdown-fallback">{children}</div>
+    ),
+  };
+});
 const ScheduledTasks = lazy(() => import("./ScheduledTasks"));
 
 function ReactMarkdown({
@@ -387,8 +405,11 @@ function mergeActivityMessages(messages: Message[]) {
     } catch {}
   }
   const merged: Message[] = [];
+  const toolPositions = new Map<string, number>();
   for (const message of messages) {
     if (message.role === "metrics") continue;
+    if (message.role === "user" || message.role === "assistant")
+      toolPositions.clear();
     const hydratedMessage =
       message.role === "assistant" &&
       message.id &&
@@ -401,17 +422,17 @@ function mergeActivityMessages(messages: Message[]) {
       continue;
     }
     if (activity.kind === "tool") {
-      const previousIndex = findActivityInCurrentTurn(
-        merged,
-        activity.toolUseId,
-      );
-      if (previousIndex >= 0) merged[previousIndex] = message;
-      else merged.push(message);
+      const previousIndex = toolPositions.get(activity.toolUseId);
+      if (previousIndex !== undefined) merged[previousIndex] = message;
+      else {
+        toolPositions.set(activity.toolUseId, merged.length);
+        merged.push(message);
+      }
       continue;
     }
     if (activity.kind === "tool_result") {
-      const toolIndex = findActivityInCurrentTurn(merged, activity.toolUseId);
-      if (toolIndex >= 0) {
+      const toolIndex = toolPositions.get(activity.toolUseId);
+      if (toolIndex !== undefined) {
         const tool = parseActivity(merged[toolIndex]);
         if (tool) {
           merged[toolIndex] = {
@@ -428,7 +449,7 @@ function mergeActivityMessages(messages: Message[]) {
     }
     merged.push(message);
   }
-  return preserveMessageOrder(merged);
+  return merged;
 }
 function appendMessageUpdates(current: Message[], updates: Message[]) {
   const replacements = new Map(
@@ -472,6 +493,7 @@ async function api(
       );
       break;
     } catch (requestError) {
+      if (options?.signal?.aborted) throw requestError;
       lastError = requestError;
     }
   }
@@ -686,6 +708,7 @@ function App() {
     [backendOptions, setBackendOptions] = useState<BackendOption[]>([]),
     [currentModel, setCurrentModel] = useState("CLI default"),
     [modelOptions, setModelOptions] = useState<ModelOption[]>([]),
+    [attachmentWarning, setAttachmentWarning] = useState(""),
     [attachments, setAttachments] = useState<Attachment[]>([]),
     [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]),
     [workspaceDirectories, setWorkspaceDirectories] = useState<string[]>([]),
@@ -756,6 +779,7 @@ function App() {
     [copiedMessageId, setCopiedMessageId] = useState(""),
     [favoriteUpdatingId, setFavoriteUpdatingId] = useState(""),
     [sessionMenuId, setSessionMenuId] = useState(""),
+    [projectSubmenuOpen, setProjectSubmenuOpen] = useState(false),
     [sessionMenuPosition, setSessionMenuPosition] = useState({
       top: 0,
       left: 0,
@@ -828,6 +852,13 @@ function App() {
   const accountPanelRef = useRef<HTMLElement>(null);
   const approvalPanelRef = useRef<HTMLElement>(null);
   const adminUserPopoverRef = useRef<HTMLElement>(null);
+  const historyBatchSize = window.matchMedia("(max-width: 700px)").matches
+    ? 12
+    : 30;
+  const turns = useMemo(() => groupTurns(messages), [messages]);
+  const [runFailed, setRunFailed] = useState(false);
+  const [historyStart, setHistoryStart] = useState(0);
+  const previousScroll = useRef<{ height: number; top: number } | null>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
   const skipMessageLoadForRef = useRef("");
@@ -894,6 +925,8 @@ function App() {
   const viewingForeignSession = Boolean(
     me?.isRoot && activeSession && activeSession.username !== me.username,
   );
+  const canTrackSession =
+    !me?.isRoot || activeSession?.username === me.username;
   const pendingRegistrationCount = pendingRegistrations.filter(
     (registration) => registration.approval_status === "pending",
   ).length;
@@ -940,6 +973,7 @@ function App() {
     localStorage.removeItem("cloudink-project");
     navigateToSession("");
     setMessages([]);
+    setAttachmentWarning("");
     setAttachments([]);
     setWorkspaceFiles([]);
     setWorkspaceDirectories([]);
@@ -957,6 +991,7 @@ function App() {
     localStorage.setItem("cloudink-project", project.id);
     navigateToSession("");
     setMessages([]);
+    setAttachmentWarning("");
     setAttachments([]);
     setWorkspaceFiles([]);
     setWorkspaceDirectories([]);
@@ -1289,6 +1324,9 @@ function App() {
     }
   }
   function prepareForSessionSwitch() {
+    setHistoryStart(0);
+    setRunFailed(false);
+    setAttachmentWarning("");
     runStateRevisionRef.current += 1;
     skipMessageLoadForRef.current = "";
     messageCursorRef.current = 0;
@@ -1600,7 +1638,6 @@ function App() {
   }, [showMentionMenu, mentionSelectedIndex]);
   useEffect(() => {
     if (!active || !me) return;
-    void markSessionRead(active);
     messageCursorRef.current = 0;
     setPendingQuestion(null);
     setQuestionAnswers({});
@@ -1609,15 +1646,24 @@ function App() {
       skipMessageLoadForRef.current = "";
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
-    api(`/sessions/${active}/messages`)
+    api(`/sessions/${active}/messages?view=summary`, {
+      signal: controller.signal,
+    })
       .then((items: Message[]) => {
         if (cancelled) return;
         messageCursorRef.current = Math.max(
           0,
-          ...items.map((message) => message.cursor || 0),
+          ...items.map((message) => message.activityEnd || message.cursor || 0),
         );
-        setMessages(mergeActivityMessages(items));
+        const history = mergeActivityMessages(items);
+        const count = history.reduce(
+          (n, m) => n + Number(m.role === "user"),
+          0,
+        );
+        setHistoryStart(Math.max(0, count - historyBatchSize));
+        setMessages(history);
       })
       .catch((loadError) => {
         if (cancelled) return;
@@ -1626,11 +1672,13 @@ function App() {
         navigateToSession("", true);
       });
     return () => {
+      controller.abort();
       cancelled = true;
     };
   }, [active, me]);
   useEffect(() => {
-    if (!active || !me) return;
+    if (!active || !me || !canTrackSession) return;
+    void markSessionRead(active);
     let disposed = false;
     let timer: number | undefined;
     let firstCheck = true;
@@ -1673,18 +1721,22 @@ function App() {
           if (canApplyRunState() && items.length) {
             messageCursorRef.current = Math.max(
               messageCursorRef.current,
-              ...items.map((message) => message.cursor || 0),
+              ...items.map(
+                (message) => message.activityEnd || message.cursor || 0,
+              ),
             );
             setMessages((current) => appendMessageUpdates(current, items));
           }
         } else if (!firstCheck && wasRunning) {
           const items = (await api(
-            `/sessions/${active}/messages`,
+            `/sessions/${active}/messages?view=summary`,
           )) as Message[];
           if (canApplyRunState()) {
             messageCursorRef.current = Math.max(
               0,
-              ...items.map((message) => message.cursor || 0),
+              ...items.map(
+                (message) => message.activityEnd || message.cursor || 0,
+              ),
             );
             setMessages(mergeActivityMessages(items));
             void markSessionRead(active);
@@ -1703,7 +1755,18 @@ function App() {
       disposed = true;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [active, me]);
+  }, [active, me, canTrackSession]);
+  useLayoutEffect(() => {
+    const previous = previousScroll.current;
+    previousScroll.current = null;
+    const container = messagesRef.current;
+    if (container && previous) {
+      container.scrollTo({
+        top: previous.top + container.scrollHeight - previous.height,
+        behavior: "instant",
+      });
+    }
+  }, [historyStart]);
   useLayoutEffect(() => {
     if (!autoScrollRef.current) return;
     const frame = requestAnimationFrame(() => {
@@ -1733,6 +1796,7 @@ function App() {
     navigateToSession("");
     setMessages([]);
     setInput("");
+    setAttachmentWarning("");
     setAttachments([]);
     setPendingQuestion(null);
     setQuestionAnswers({});
@@ -1772,9 +1836,14 @@ function App() {
   }
   async function uploadFiles(files: FileList | File[] | null) {
     if (!files?.length || uploading) return;
-    const selected = Array.from(files).slice(0, 10 - attachments.length);
-    if (!selected.length) {
-      setError("每条消息最多添加 10 个附件");
+    setAttachmentWarning("");
+    const selected = Array.from(files);
+    const remaining = 10 - attachments.length;
+    if (selected.length > remaining) {
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setAttachmentWarning(
+        `每条消息最多添加 10 个附件，还可添加 ${remaining} 个。本次选择了 ${selected.length} 个，均未上传，请重新选择。`,
+      );
       return;
     }
     const oversized = selected.find((file) => file.size > MAX_UPLOAD_SIZE);
@@ -2541,16 +2610,17 @@ function App() {
     const answeredQuestionId = pendingQuestion?.toolUseId;
     if (answeredQuestionId) setSubmittingQuestionId(answeredQuestionId);
     const sentAttachments = attachments;
+    setAttachmentWarning("");
     setAttachments([]);
     const userMessageId = localId("user");
     const assistantMessageId = localId("assistant");
     const requestController = new AbortController();
     responseAbortRef.current = requestController;
-    const ownsResponse = () =>
-      responseAbortRef.current === requestController;
+    const ownsResponse = () => responseAbortRef.current === requestController;
     autoScrollRef.current = true;
     if (submittedAnswer === undefined) setInput("");
     setBusy(true);
+    setRunFailed(false);
     setError("");
     setMessages((v) => [
       ...v,
@@ -2754,6 +2824,7 @@ function App() {
           ),
         );
       } else {
+        setRunFailed(messageAccepted);
         setError((e as Error).message);
       }
     } finally {
@@ -2767,12 +2838,14 @@ function App() {
       if (id && isCurrentResponse()) await markSessionRead(id);
       if (isCurrentResponse()) await load().catch(() => undefined);
       if (id && isCurrentResponse()) {
-        await api(`/sessions/${id}/messages`)
+        await api(`/sessions/${id}/messages?view=summary`)
           .then((items: Message[]) => {
             if (!isCurrentResponse()) return;
             messageCursorRef.current = Math.max(
               0,
-              ...items.map((message) => message.cursor || 0),
+              ...items.map(
+                (message) => message.activityEnd || message.cursor || 0,
+              ),
             );
             setMessages(mergeActivityMessages(items));
           })
@@ -2808,7 +2881,9 @@ function App() {
       }
       setBusy(false);
       await load().catch(() => undefined);
-      const items = (await api(`/sessions/${sessionId}/messages`)) as Message[];
+      const items = (await api(
+        `/sessions/${sessionId}/messages?view=summary`,
+      )) as Message[];
       if (sessionIdFromLocation() === sessionId)
         setMessages(mergeActivityMessages(items));
     } catch (stopError) {
@@ -2819,23 +2894,97 @@ function App() {
   }
   if (me === undefined) return <div className="center">加载中…</div>;
   if (!me) return <Login appName={appName} onDone={() => location.reload()} />;
-  const lastActivityEntry = messages.reduce<{
-    index: number;
-    activity: Activity | null;
-  }>(
-    (current, message, index) => {
-      const parsed = parseActivity(message);
-      return parsed ? { index, activity: parsed } : current;
-    },
-    { index: -1, activity: null },
-  );
-  const lastActivityIndex = lastActivityEntry.index;
-  const lastActivity = lastActivityEntry.activity;
-  const conversationPhase = busy
-    ? lastActivity?.kind === "tool" && lastActivity.output == null
-      ? { label: "Running", detail: activityDisplayLabel(lastActivity) }
-      : { label: "Thinking", detail: "CloudInk is working" }
-    : null;
+  function renderMessage(i: number) {
+    const m = messages[i];
+    if (m.role === "assistant" && !m.content) return null;
+    const images = m.attachments?.filter((file) =>
+      IMAGE_ATTACHMENT_PATTERN.test(file.name),
+    );
+    const messageKey = m.id || `${m.role}-${i}`;
+    const streamingThisMessage =
+      m.role === "assistant" && busy && i === messages.length - 1;
+    return (
+      <article className={m.role} key={m.id || i}>
+        <div className="bubble">
+          {images && images.length > 0 && (
+            <div className="message-images">
+              {images.map((file, index) => (
+                <img
+                  key={index}
+                  src={workspacePreviewUrl(
+                    file.previewPath,
+                    viewingForeignSession ? activeSession?.username : "",
+                  )}
+                  alt={file.name}
+                  loading="lazy"
+                  onError={(event) => {
+                    event.currentTarget.hidden = true;
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          {m.role === "assistant" ? (
+            <ReactMarkdown
+              streaming={busy && i === messages.length - 1}
+              workspacePaths={workspacePaths}
+              onOpenWorkspaceFile={openWorkspacePath}
+            >
+              {m.content}
+            </ReactMarkdown>
+          ) : (
+            <WorkspaceMentionText
+              workspacePaths={workspacePaths}
+              onOpenWorkspaceFile={openWorkspacePath}
+            >
+              {m.content}
+            </WorkspaceMentionText>
+          )}
+          {m.role === "assistant" && m.content && !streamingThisMessage && (
+            <div className="response-actions" aria-label="回复操作">
+              <button
+                type="button"
+                title="复制回复"
+                aria-label="复制回复"
+                onClick={() => void copyResponse(m.content, messageKey)}
+              >
+                <LegacyIcon
+                  icon={
+                    copiedMessageId === messageKey ? legacyCheck : legacyCopy
+                  }
+                />
+              </button>
+              <button
+                type="button"
+                title="重试此问题"
+                aria-label="重试此问题"
+                disabled={busy || viewingForeignSession}
+                onClick={() => retryResponse(i)}
+              >
+                <LegacyIcon icon={legacyRetry} />
+              </button>
+              {m.created_at && <MessageTime value={m.created_at} />}
+            </div>
+          )}
+        </div>
+        {m.role === "user" && (
+          <div className="response-actions user-message-actions">
+            <button
+              type="button"
+              title="复制消息"
+              aria-label="复制消息"
+              onClick={() => void copyResponse(m.content, messageKey)}
+            >
+              <LegacyIcon
+                icon={copiedMessageId === messageKey ? legacyCheck : legacyCopy}
+              />
+            </button>
+            {m.created_at && <MessageTime value={m.created_at} />}
+          </div>
+        )}
+      </article>
+    );
+  }
   const userInitial =
     Array.from(me.username.trim())[0]?.toLocaleUpperCase() || "U";
   const selectSession = (session: Session) => {
@@ -2908,6 +3057,7 @@ function App() {
                   rect.bottom + menuHeight + 6 <= window.innerHeight
                     ? rect.bottom + 4
                     : Math.max(8, rect.top - menuHeight - 4);
+                setProjectSubmenuOpen(false);
                 setSessionMenuPosition({
                   top,
                   left: Math.max(
@@ -2974,13 +3124,16 @@ function App() {
                     });
                   }}
                 >
-                  <button type="button">
+                  <button
+                    type="button"
+                    onClick={() => setProjectSubmenuOpen(true)}
+                  >
                     <AppIcon icon={faFolder} />
                     移至项目
                     <ChevronRight aria-hidden="true" />
                   </button>
                   <span
-                    className="session-project-submenu"
+                    className={`session-project-submenu${projectSubmenuOpen ? " open" : ""}`}
                     style={sessionSubmenuPosition}
                   >
                     <button
@@ -4009,8 +4162,7 @@ function App() {
               className="logout"
               onClick={async () => {
                 await api("/auth/logout", { method: "POST" });
-                window.history.replaceState(null, "", "/");
-                location.reload();
+                window.location.replace(`${BASE_PATH}/`);
               }}
             >
               <AppIcon icon={faRightFromBracket} />
@@ -4191,6 +4343,7 @@ function App() {
             currentModel={currentModel}
             sidebarContainer={scheduleSidebarHost}
             onOpenSidebar={() => setMobileSessionsOpen(true)}
+            onCloseSidebar={() => setMobileSessionsOpen(false)}
             onOpenRun={(sessionId, title) => {
               setScheduledSessionTitle(title);
               setSidebarView("home");
@@ -4254,173 +4407,42 @@ function App() {
               </span>
             </div>
           )}
-          {messages.map((m, i) => {
-            if (m.role === "interruption")
-              return (
-                <div
-                  className="response-interruption"
-                  role="note"
-                  aria-label="用户已中断此次回复"
-                  key={m.id || i}
-                >
-                  <span
-                    className="response-interruption-icon"
-                    aria-hidden="true"
-                  >
-                    <span />
-                  </span>
-                  <span>用户已中断此次回复</span>
-                  {m.created_at && (
-                    <time
-                      dateTime={m.created_at}
-                      title={new Date(m.created_at).toLocaleString()}
-                    >
-                      {new Date(m.created_at).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
-                  )}
-                </div>
-              );
-            if (m.role === "activity") {
-              const activity = parseActivity(m) || {
-                kind: "status" as const,
-                label: m.content,
-              };
-              return (
-                <ActivityCard
-                  activity={activity}
-                  inProgress={
-                    busy &&
-                    i === lastActivityIndex &&
-                    (activity.kind === "thinking" ||
-                      (activity.kind === "tool" && activity.output == null))
-                  }
-                  key={m.id || i}
-                />
-              );
-            }
-            if (m.role === "metrics") return null;
-            const images = m.attachments?.filter((file) =>
-              IMAGE_ATTACHMENT_PATTERN.test(file.name),
-            );
-            const messageKey = m.id || `${m.role}-${i}`;
-            const streamingThisMessage =
-              m.role === "assistant" && busy && i === messages.length - 1;
+          {historyStart > 0 && (
+            <button
+              type="button"
+              className="earlier-messages"
+              onClick={() => {
+                const container = messagesRef.current;
+                if (!container) return;
+                autoScrollRef.current = false;
+                previousScroll.current = {
+                  height: container.scrollHeight,
+                  top: container.scrollTop,
+                };
+                setHistoryStart(Math.max(0, historyStart - historyBatchSize));
+              }}
+            >
+              查看更早的消息
+            </button>
+          )}
+          {turns.slice(historyStart).map((turn, offset) => {
+            const latest = historyStart + offset === turns.length - 1;
+            const answer = messages[turn.answers[turn.answers.length - 1]];
             return (
-              <article className={m.role} key={m.id || i}>
-                <div className="bubble">
-                  {images && images.length > 0 && (
-                    <div className="message-images">
-                      {images.map((file, index) => (
-                        <img
-                          key={index}
-                          src={workspacePreviewUrl(
-                            file.previewPath,
-                            viewingForeignSession
-                              ? activeSession?.username
-                              : "",
-                          )}
-                          alt={file.name}
-                          loading="lazy"
-                          onError={(event) => {
-                            event.currentTarget.hidden = true;
-                          }}
-                        />
-                      ))}
-                    </div>
-                  )}
-                  {m.role === "assistant" ? (
-                    <ReactMarkdown
-                      streaming={busy && i === messages.length - 1}
-                      workspacePaths={workspacePaths}
-                      onOpenWorkspaceFile={openWorkspacePath}
-                    >
-                      {m.content || "▍"}
-                    </ReactMarkdown>
-                  ) : (
-                    <WorkspaceMentionText
-                      workspacePaths={workspacePaths}
-                      onOpenWorkspaceFile={openWorkspacePath}
-                    >
-                      {m.content}
-                    </WorkspaceMentionText>
-                  )}
-                  {m.role === "assistant" &&
-                    m.content &&
-                    !streamingThisMessage && (
-                      <div className="response-actions" aria-label="回复操作">
-                        {m.metrics && (
-                          <ResponseMetricsLabel metrics={m.metrics} />
-                        )}
-                        <button
-                          type="button"
-                          title="复制回复"
-                          aria-label="复制回复"
-                          onClick={() =>
-                            void copyResponse(m.content, messageKey)
-                          }
-                        >
-                          <LegacyIcon
-                            icon={
-                              copiedMessageId === messageKey
-                                ? legacyCheck
-                                : legacyCopy
-                            }
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          title="重试此问题"
-                          aria-label="重试此问题"
-                          disabled={busy || viewingForeignSession}
-                          onClick={() => retryResponse(i)}
-                        >
-                          <LegacyIcon icon={legacyRetry} />
-                        </button>
-                        {m.created_at && <MessageTime value={m.created_at} />}
-                      </div>
-                    )}
-                </div>
-                {m.role === "user" && (
-                  <div className="response-actions user-message-actions">
-                    <button
-                      type="button"
-                      title="复制消息"
-                      aria-label="复制消息"
-                      onClick={() => void copyResponse(m.content, messageKey)}
-                    >
-                      <LegacyIcon
-                        icon={
-                          copiedMessageId === messageKey
-                            ? legacyCheck
-                            : legacyCopy
-                        }
-                      />
-                    </button>
-                    {m.created_at && <MessageTime value={m.created_at} />}
-                  </div>
-                )}
-              </article>
+              <React.Fragment key={turn.user?.id || turn.start}>
+                {turn.user && renderMessage(turn.start)}
+                <TurnProgress
+                  key={latest && busy ? "live" : "complete"}
+                  sessionId={active}
+                  turn={turn}
+                  answer={answer}
+                  running={latest && busy && !turn.interruption}
+                  failed={latest && runFailed}
+                />
+                {turn.answers.map(renderMessage)}
+              </React.Fragment>
             );
           })}
-          {conversationPhase && (
-            <div
-              className="conversation-live-status"
-              role="status"
-              aria-live="polite"
-            >
-              <span className="live-status-spinner" aria-hidden="true" />
-              <strong>{conversationPhase.label}</strong>
-              <span className="live-status-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
-              <small>{conversationPhase.detail}</small>
-            </div>
-          )}
           {error && <div className="error">{error}</div>}
         </div>
         <form
@@ -4436,6 +4458,18 @@ function App() {
           onDragLeave={onComposerDragLeave}
           onDrop={onComposerDrop}
         >
+          {attachmentWarning && (
+            <div className="attachment-warning" role="alert">
+              <span>{attachmentWarning}</span>
+              <button
+                type="button"
+                aria-label="关闭附件提示"
+                onClick={() => setAttachmentWarning("")}
+              >
+                ×
+              </button>
+            </div>
+          )}
           {showScrollToBottom && (
             <button
               type="button"
@@ -4828,9 +4862,7 @@ function App() {
                   >
                     {image ? (
                       <img
-                        src={workspacePreviewUrl(
-                          attachment.previewPath,
-                        )}
+                        src={workspacePreviewUrl(attachment.previewPath)}
                         alt={attachment.name}
                       />
                     ) : (
@@ -4844,11 +4876,12 @@ function App() {
                     <button
                       type="button"
                       aria-label={`移除 ${attachment.name}`}
-                      onClick={() =>
+                      onClick={() => {
+                        setAttachmentWarning("");
                         setAttachments((items) =>
                           items.filter((item) => item.path !== attachment.path),
-                        )
-                      }
+                        );
+                      }}
                     >
                       <LegacyIcon icon={legacyX} />
                     </button>
@@ -5534,42 +5567,218 @@ function SubmitAnswerPanel({
   );
 }
 
-function formatTokenCount(value: number) {
-  if (value < 1_000) return String(Math.round(value));
-  if (value < 1_000_000)
-    return `${(value / 1_000).toFixed(value < 10_000 ? 1 : 0)}k`;
-  return `${(value / 1_000_000).toFixed(1)}m`;
+function LiveElapsed({ start }: { start: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span>{formatElapsed(now - start)}</span>;
 }
 
-function formatDuration(durationMs: number) {
-  if (durationMs < 1_000) return `${Math.round(durationMs)}ms`;
-  if (durationMs < 60_000) return `${(durationMs / 1_000).toFixed(1)}s`;
-  const minutes = Math.floor(durationMs / 60_000);
-  const seconds = Math.round((durationMs % 60_000) / 1_000);
-  return `${minutes}m ${seconds}s`;
+function liveLabel(activity: Activity | null) {
+  if (!activity || activity.kind !== "tool" || activity.output != null)
+    return "正在思考";
+  if (isWebSearch(activity)) return "正在搜索网络";
+  const { keyword, description } = activityDisplayTitle(activity);
+  const file = description.split(/[\\/]/).pop();
+  if (keyword === "Read") return "正在读取 " + (file || "文件");
+  if (["Write", "Edit", "MultiEdit"].includes(keyword))
+    return "正在修改 " + (file || "文件");
+  if (keyword === "Bash") return "正在执行命令";
+  return "正在运行 " + keyword;
 }
 
-function ResponseMetricsLabel({ metrics }: { metrics: ResponseMetrics }) {
-  const totalTokens = metrics.inputTokens + metrics.outputTokens;
-  const details = [
-    `耗时：${formatDuration(metrics.durationMs)}`,
-    `输入：${metrics.inputTokens.toLocaleString()} tokens`,
-    `输出：${metrics.outputTokens.toLocaleString()} tokens`,
-    metrics.cacheReadTokens
-      ? `缓存读取：${metrics.cacheReadTokens.toLocaleString()} tokens`
-      : "",
-    metrics.cacheCreationTokens
-      ? `缓存写入：${metrics.cacheCreationTokens.toLocaleString()} tokens`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+type ActivityPage = { items: Message[]; before: number | null };
+const recentPages = new Map<string, ActivityPage>();
+
+function ActivityHistory({
+  url,
+  live,
+  running,
+  last,
+  activity,
+}: {
+  url: string;
+  live: Message[];
+  running: boolean;
+  last?: Message;
+  activity: Activity | null;
+}) {
+  const [page, setPage] = useState<ActivityPage | undefined>(() =>
+    running ? undefined : recentPages.get(url),
+  );
+  const [request, setRequest] = useState<string | null>(() =>
+    url && (running || !recentPages.has(url)) ? url : null,
+  );
+  const [failed, setFailed] = useState(false);
+  const [visible, setVisible] = useState(40);
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    api(request, { signal: controller.signal })
+      .then((data: ActivityPage) => {
+        if (controller.signal.aborted) return;
+        if (!running && request === url) {
+          // Only retain small first pages. Older pages are released on collapse.
+          const size = data.items.reduce((n, m) => n + m.content.length, 0);
+          if (size <= 256_000) {
+            recentPages.set(url, data);
+            if (recentPages.size > 4)
+              recentPages.delete(recentPages.keys().next().value!);
+          }
+        }
+        setPage((prev) => ({
+          items: [...data.items, ...(prev?.items || [])],
+          before: data.before,
+        }));
+        setRequest(null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFailed(true);
+          setRequest(null);
+        }
+      });
+    return () => controller.abort();
+  }, [request, running, url]);
+  const entries = useMemo(
+    () => (page ? appendMessageUpdates(page.items, live) : live),
+    [page, live],
+  );
+  const localMore = !url && entries.length > visible;
   return (
-    <span className="response-metrics" title={details}>
-      <span>{formatDuration(metrics.durationMs)}</span>
-      <i aria-hidden="true" />
-      <span>{formatTokenCount(totalTokens)} tokens</span>
-    </span>
+    <>
+      {request ? (
+        <span role="status">正在加载执行记录…</span>
+      ) : failed || page?.before || localMore ? (
+        <button
+          type="button"
+          className="turn-toggle"
+          onClick={() => {
+            if (localMore) return setVisible((n) => n + 40);
+            setFailed(false);
+            setRequest(page?.before ? url + "&before=" + page.before : url);
+          }}
+        >
+          {failed ? "加载失败，点击重试" : "查看更早的执行记录"}
+        </button>
+      ) : null}
+      {(localMore ? entries.slice(-visible) : entries).map((message, index) => (
+        <ActivityCard
+          key={message.id || index}
+          activity={
+            parseActivity(message) || { kind: "status", label: message.content }
+          }
+          inProgress={
+            running &&
+            message === last &&
+            (activity?.kind === "thinking" ||
+              (activity?.kind === "tool" && activity.output == null))
+          }
+        />
+      ))}
+    </>
+  );
+}
+
+function TurnProgress({
+  sessionId,
+  turn,
+  answer,
+  running,
+  failed,
+}: {
+  sessionId: string;
+  turn: ReturnType<typeof groupTurns<Message>>[number];
+  answer?: Message;
+  running: boolean;
+  failed: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { activities, user, interruption } = turn;
+  const url = user?.activityEnd
+    ? `/sessions/${sessionId}/messages?view=activity&turn=${user.cursor}`
+    : "";
+  const last = activities[activities.length - 1];
+  const activity = useMemo(
+    () => (running && last ? parseActivity(last) : null),
+    [running, last],
+  );
+  const metrics = answer?.metrics;
+  const start = Date.parse(user?.created_at || "");
+  const end = Date.parse(
+    interruption?.created_at ||
+      answer?.created_at ||
+      last?.created_at ||
+      user?.activityTime ||
+      "",
+  );
+  const duration = metrics?.durationMs || end - start;
+  const hasTime = Number.isFinite(duration) && duration >= 0;
+  const status = interruption ? "已中断" : failed ? "执行失败" : "";
+  const label = running
+    ? answer?.content
+      ? "正在生成回答"
+      : liveLabel(activity)
+    : [
+        status,
+        hasTime
+          ? (metrics?.durationMs ? "用时 " : "用时约 ") +
+            formatElapsed(duration)
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ") || "执行明细";
+  if (!running && !status && !answer && !last && !url) return null;
+  if (!running && !status && !metrics && !last && !hasTime && !url) return null;
+  return (
+    <div className="turn-progress">
+      <button
+        type="button"
+        className="turn-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {running && <span className="live-status-spinner" aria-hidden="true" />}
+        <span className="turn-label" aria-live={running ? "polite" : "off"}>
+          {label}
+        </span>
+        {running && Number.isFinite(start) && <LiveElapsed start={start} />}
+        <ChevronRight size={14} aria-hidden="true" />
+      </button>
+      {expanded && (
+        <div className="turn-detail">
+          <ActivityHistory
+            url={url}
+            live={activities}
+            running={running}
+            last={last}
+            activity={activity}
+          />
+          {metrics && (
+            <div className="turn-usage">
+              输入 {(metrics.inputTokens ?? 0).toLocaleString()} · 输出{" "}
+              {(metrics.outputTokens ?? 0).toLocaleString()} tokens
+              {!!metrics.cacheReadTokens && (
+                <> · 缓存读取 {metrics.cacheReadTokens.toLocaleString()}</>
+              )}
+              {!!metrics.cacheCreationTokens && (
+                <> · 缓存写入 {metrics.cacheCreationTokens.toLocaleString()}</>
+              )}
+            </div>
+          )}
+          {interruption?.created_at && (
+            <span>
+              用户已中断此次回复 <MessageTime value={interruption.created_at} />
+            </span>
+          )}
+          {!url && !last && !metrics && !interruption && (
+            <span>{running ? "等待执行记录…" : "没有更多执行记录"}</span>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -6247,6 +6456,7 @@ const ActivityCard = memo(function ActivityCard({
   activity: Activity;
   inProgress?: boolean;
 }) {
+  const [expanded, setExpanded] = useState(false);
   if (activity.kind === "narration") {
     return (
       <div className="activity-narration">
@@ -6274,6 +6484,7 @@ const ActivityCard = memo(function ActivityCard({
               : "⌘";
   return (
     <details
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
       className={`activity-card ${activity.kind} ${activity.isError ? "failed" : ""} ${inProgress ? "in-progress" : ""}`}
     >
       <summary>
@@ -6301,7 +6512,7 @@ const ActivityCard = memo(function ActivityCard({
           <small aria-label="展开详情">&gt;</small>
         )}
       </summary>
-      {(activity.detail || activity.output != null) && (
+      {expanded && (activity.detail || activity.output != null) && (
         <ActivityDetail activity={activity} />
       )}
     </details>

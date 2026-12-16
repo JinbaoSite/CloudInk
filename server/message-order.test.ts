@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   findActivityInCurrentTurn,
+  groupTurns,
+  formatElapsed,
   preserveMessageOrder,
 } from "../src/message-order.js";
 
@@ -82,4 +84,29 @@ test("live tool completion finds its card before the streaming assistant placeho
     findActivityInCurrentTurn(messages, "search-1", "streaming-answer"),
     -1,
   );
+});
+
+test("groups activity by turn without losing answer indexes or interruptions", () => {
+  const messages = [
+    "user",
+    "activity",
+    "assistant",
+    "interruption",
+    "user",
+    "activity",
+    "assistant",
+  ].map((role, i) => ({ role, content: String(i) }));
+  const turns = groupTurns(messages);
+  assert.equal(turns.length, 2);
+  assert.deepEqual(turns[0].answers, [2]);
+  assert.equal(turns[0].interruption, messages[3]);
+  assert.deepEqual(turns[1].activities, [messages[5]]);
+  assert.deepEqual(turns[1].answers, [6]);
+  assert.equal(turns[1].interruption, undefined);
+});
+
+test("formats elapsed time across minute boundaries", () => {
+  assert.equal(formatElapsed(59999), "59 秒");
+  assert.equal(formatElapsed(60000), "1 分钟 0 秒");
+  assert.equal(formatElapsed(156000), "2 分钟 36 秒");
 });

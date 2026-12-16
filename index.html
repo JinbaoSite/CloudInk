@@ -15,6 +15,16 @@
     <div id="root"></div>
     <script>
       window.addEventListener("vite:preloadError", function (event) {
+        // Let the chat renderer fall back to text when its chunk is unavailable.
+        if (String(event.payload).includes("MarkdownMessage")) return;
+        try {
+          const key = "cloudink-preload-retry";
+          const last = Number(sessionStorage.getItem(key));
+          if (Date.now() - last < 60000) return;
+          sessionStorage.setItem(key, String(Date.now()));
+        } catch {
+          return;
+        }
         event.preventDefault();
         window.location.reload();
       });

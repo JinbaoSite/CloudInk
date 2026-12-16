@@ -36,3 +36,32 @@ export function findActivityInCurrentTurn<T extends OrderedMessage>(
   }
   return -1;
 }
+
+export function groupTurns<T extends OrderedMessage>(messages: T[]) {
+  const turns: {
+    start: number;
+    user?: T;
+    activities: T[];
+    answers: number[];
+    interruption?: T;
+  }[] = [];
+  let turn: (typeof turns)[number] | undefined;
+  messages.forEach((message, index) => {
+    if (!turn || message.role === "user") {
+      turn = { start: index, activities: [], answers: [] };
+      turns.push(turn);
+    }
+    if (message.role === "user") turn.user = message;
+    if (message.role === "activity") turn.activities.push(message);
+    if (message.role === "assistant") turn.answers.push(index);
+    if (message.role === "interruption") turn.interruption = message;
+  });
+  return turns;
+}
+
+export function formatElapsed(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60
+    ? `${seconds} 秒`
+    : `${Math.floor(seconds / 60)} 分钟 ${seconds % 60} 秒`;
+}

@@ -916,3 +916,25 @@
     display: none;
   }
 }
+
+.attachment-warning {
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  gap: 6px;
+  border-radius: 8px;
+  color: #8c381e;
+  background: #fff1e9;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.attachment-warning button {
+  margin-left: auto;
+  flex: 0 0 32px;
+  height: 32px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  font-size: 18px;
+}

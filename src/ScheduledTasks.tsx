@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight, CircleX, Clock3, Menu, Plus, X } from "lucide-react";
 
@@ -182,6 +182,7 @@ export default function ScheduledTasks({
   sidebarContainer,
   onOpenRun,
   onOpenSidebar,
+  onCloseSidebar,
 }: {
   backendOptions: BackendOption[];
   currentBackend: BackendId;
@@ -189,6 +190,7 @@ export default function ScheduledTasks({
   sidebarContainer: HTMLElement | null;
   onOpenRun: (sessionId: string, title: string) => void;
   onOpenSidebar: () => void;
+  onCloseSidebar: () => void;
 }) {
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [formOpen, setFormOpen] = useState(false);
@@ -236,33 +238,39 @@ export default function ScheduledTasks({
   const [notice, setNotice] = useState("");
   const selectedTask = tasks.find((task) => task.id === selectedId) || null;
 
-  const loadTasks = async (keepSelection = true) => {
+  const listRevision = useRef(0);
+  const runRevision = useRef(0);
+  const loadTasks = async (preferredId?: string) => {
+    const revision = ++listRevision.current;
     const result = (await taskApi("/scheduled-tasks")) as ScheduledTask[];
+    if (revision !== listRevision.current) return;
     setTasks(result);
-    setSelectedId((current) =>
-      keepSelection && result.some((task) => task.id === current)
-        ? current
-        : result[0]?.id || "",
-    );
+    setSelectedId((current) => {
+      const target = preferredId ?? current;
+      return result.some((task) => task.id === target)
+        ? target
+        : result[0]?.id || "";
+    });
     setLoading(false);
   };
   const loadRuns = async (taskId: string) => {
-    setRuns(
-      (await taskApi(`/scheduled-tasks/${taskId}/runs`)) as ScheduledRun[],
-    );
+    const revision = ++runRevision.current;
+    const items = (await taskApi(
+      `/scheduled-tasks/${taskId}/runs`,
+    )) as ScheduledRun[];
+    if (revision === runRevision.current) setRuns(items);
   };
 
   useEffect(() => {
-    void loadTasks(false).catch((error) => {
+    void loadTasks().catch((error) => {
       setNotice((error as Error).message);
       setLoading(false);
     });
   }, []);
   useEffect(() => {
-    if (!selectedId) {
-      setRuns([]);
-      return;
-    }
+    runRevision.current++;
+    setRuns([]);
+    if (!selectedId) return;
     void loadRuns(selectedId).catch((error) =>
       setNotice((error as Error).message),
     );
@@ -332,7 +340,7 @@ export default function ScheduledTasks({
         overlapPolicy: draft.overlapPolicy,
         enabled: draft.enabled,
       };
-      await taskApi(
+      const saved = await taskApi(
         editingId ? `/scheduled-tasks/${editingId}` : "/scheduled-tasks",
         {
           method: editingId ? "PUT" : "POST",
@@ -340,7 +348,9 @@ export default function ScheduledTasks({
         },
       );
       setFormOpen(false);
-      await loadTasks(false);
+      onCloseSidebar();
+      setSelectedId(saved.id);
+      await loadTasks(saved.id);
     } catch (error) {
       setNotice((error as Error).message);
     } finally {
@@ -392,7 +402,10 @@ export default function ScheduledTasks({
               type="button"
               key={task.id}
               className={task.id === selectedId ? "active" : ""}
-              onClick={() => setSelectedId(task.id)}
+              onClick={() => {
+                setSelectedId(task.id);
+                onCloseSidebar();
+              }}
             >
               <span
                 className={`schedule-state${task.enabled ? " enabled" : ""}`}
@@ -983,7 +996,7 @@ export default function ScheduledTasks({
                   })
                     .then(async () => {
                       setDeleteTarget(null);
-                      await loadTasks(false);
+                      await loadTasks();
                     })
                     .catch((error) => setNotice((error as Error).message))
                     .finally(() => setDeleting(false));

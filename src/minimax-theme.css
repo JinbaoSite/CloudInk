@@ -1124,9 +1124,17 @@ aside {
   box-shadow: 0 10px 30px rgb(35 42 48 / 16%);
 }
 
-.session-move-item:hover .session-project-submenu,
-.session-move-item:focus-within .session-project-submenu {
-  display: grid;
+@media (hover: hover) and (pointer: fine) {
+  .session-move-item:hover .session-project-submenu,
+  .session-move-item:focus-within .session-project-submenu {
+    display: grid;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .session-project-submenu.open {
+    display: grid;
+  }
 }
 
 .session-project-submenu > button {
@@ -2365,6 +2373,43 @@ aside > footer .sidebar-user-icon {
 
   .shell.sidebar-collapsed .sidebar-primary,
   .shell.sidebar-collapsed .sidebar-content .sidebar-tab-label {
+    display: none;
+  }
+}
+
+@media (max-width: 700px), (hover: none), (pointer: coarse) {
+  .session .session-more-button,
+  .project-group-row .project-more-button,
+  .project-group-row .project-new-chat-button {
+    visibility: visible;
+    opacity: 1;
+  }
+}
+
+@media (max-width: 700px) {
+  .composer .send-button {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+
+  .composer-actions-right .mode-picker {
+    padding-inline: 4px;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .composer-actions-right .mode-picker span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-width: 360px) {
+  .composer .effort-picker span,
+  .composer .mode-picker[aria-label="CloudInk 执行模式"] .mode-picker-icon {
     display: none;
   }
 }

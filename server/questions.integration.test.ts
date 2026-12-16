@@ -219,6 +219,25 @@ if(prompt.endsWith('ask claude')){
         },
       );
       await t.test(
+        "UTF-8 upload names survive chat and workspace uploads",
+        async () => {
+          const name = "测试 报告📊.txt";
+          for (const suffix of ["", "?directory=", "?directory="]) {
+            const data = new FormData();
+            data.append("files", new Blob(["ok"]), name);
+            const response = await fetch(base + "/api/files" + suffix, {
+              method: "POST",
+              headers: { cookie },
+              body: data,
+            });
+            assert.equal(response.status, 201);
+            const [file] = (await response.json()).files;
+            assert.equal(file.name, name);
+            if (suffix) assert.match(file.path, /^测试 报告📊(?:-1)?\.txt$/);
+          }
+        },
+      );
+      await t.test(
         "project images survive history reload and moving a chat",
         async () => {
           const project = await (

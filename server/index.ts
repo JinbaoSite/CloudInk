@@ -9,6 +9,7 @@ import path from "node:path";
 import http from "node:http";
 import multer from "multer";
 import { z } from "zod";
+import { sessionSummary, activityPage } from "./session-history.js";
 import { db, workspaceRoot } from "./db.js";
 import { createCodexEditDetails } from "./codex-edit.js";
 import { recordUserInterruption } from "./interruption.js";
@@ -392,6 +393,7 @@ function safeUploadFilename(originalName: string) {
   return `${crypto.randomUUID()}-${stem}${extension}`;
 }
 const upload = multer({
+  defParamCharset: "utf8",
   // Large uploads must be streamed to disk instead of being buffered in the
   // Node.js heap. requireAuth runs before this middleware, so userId is set.
   storage: multer.diskStorage({
@@ -1725,6 +1727,16 @@ app.get("/api/sessions/:id/messages", requireAuth, (req, res) => {
     .prepare("SELECT 1 FROM sessions WHERE id=? AND (user_id=? OR ?=1)")
     .get(req.params.id, uid, user.username === ROOT_USERNAME ? 1 : 0);
   if (!ok) return res.status(404).json({ error: "会话不存在" });
+  if (req.query.view === "summary")
+    return res.json(sessionSummary(db, String(req.params.id)));
+  if (req.query.view === "activity") {
+    const cursor = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+    const query = z.object({ turn: cursor, before: cursor.optional() }).safeParse(req.query);
+    if (!query.success) return res.status(400).json({ error: "无效的执行记录游标" });
+    const page = activityPage(db, String(req.params.id), query.data.turn, query.data.before);
+    if (!page) return res.status(404).json({ error: "对话不存在" });
+    return res.json(page);
+  }
   const afterCursor = z.coerce
     .number()
     .int()
@@ -1741,12 +1753,13 @@ app.get("/api/sessions/:id/messages", requireAuth, (req, res) => {
                m.rowid>? OR m.rowid IN (
                  SELECT rowid FROM messages
                  WHERE session_id=? AND role='activity'
+                   AND rowid > COALESCE((SELECT MAX(rowid) FROM messages WHERE session_id=? AND role='user'),0)
                  ORDER BY rowid DESC LIMIT 12
                )
              )
              ORDER BY m.rowid`,
         )
-        .all(req.params.id, afterCursor, req.params.id)
+        .all(req.params.id, afterCursor, req.params.id, req.params.id)
     : db
         .prepare(
           `SELECT m.rowid AS cursor,m.id,m.role,m.content,m.created_at,a.files
